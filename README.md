@@ -15,7 +15,8 @@ O ícone ✦ fica na barra de menus com o custo de hoje ao lado. Um clique abre 
 | Hoje, 7 dias, 30 dias | Custo, tokens e respostas, com a variação contra o período anterior equivalente (hoje é comparado com ontem até a mesma hora). |
 | Bloco atual | O bloco de 5 h do plano Pro/Max: custo, horário em que renova, tempo restante, ritmo (US$/h) e projeção até o fim do bloco. |
 | Custo por dia | Gráfico dos últimos 14 dias; passe o mouse para ver o valor do dia. |
-| Modelos e projetos | Custo e participação de cada um nos últimos 30 dias. Passe o mouse num projeto para ver os caminhos somados nele. |
+| Modelos e projetos | Custo e participação de cada um hoje, em 7 dias ou em 30 dias (seletor acima das listas). Passe o mouse num projeto para ver os caminhos somados nele. |
+| Detalhe | Clique num projeto ou modelo para ver o gráfico só dele, a divisão por modelo (ou por projeto) e as 10 sessões mais caras do período. Cada sessão tem um botão que copia `cd <pasta> && claude --resume <id>` e outro que abre a pasta no Finder. Esc volta. |
 
 ### Como os projetos são agrupados
 
@@ -42,6 +43,7 @@ O limite do plano Pro/Max é contado em blocos de 5 h. Um bloco começa na **hor
 
 O app lê as transcrições em `~/.claude/projects/**/*.jsonl` (também `~/.config/claude/projects` e `$CLAUDE_CONFIG_DIR`). Cada resposta do modelo traz o `usage` da API: tokens de entrada, saída, escrita de cache (5 min e 1 h) e leitura de cache.
 
+- O app guarda o ID da sessão de cada resposta. Na primeira abertura depois dessa mudança, ele relê os logs que ainda existem para preencher as sessões antigas; respostas de logs já apagados aparecem no detalhe como "sessões antigas".
 - A leitura é **incremental**: na primeira vez lê tudo (cerca de 12 s para 4,5 GB de logs); depois, só o que foi acrescentado, a cada 30 s.
 - O resumo fica em `~/Library/Application Support/ClaudeNotch/ledger.json`. Por isso **o histórico de custo sobrevive à limpeza**: o app contabiliza os logs antes de apagá-los.
 - A tabela de preços está em [`ClaudeTray/Pricing.swift`](ClaudeTray/Pricing.swift). Modelos que ainda não estão nela usam o preço do mais recente da mesma família.

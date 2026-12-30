@@ -11,13 +11,15 @@ nonisolated struct UsageRecord: Codable, Sendable {
     var cacheWrite5m: Int
     var cacheWrite1h: Int
     var fast: Bool
+    /// ID da sessão do Claude Code. Nil em registros de logs apagados antes da versão 2 do ledger.
+    var session: String? = nil
 
     var totalTokens: Int { input + output + cacheRead + cacheWrite5m + cacheWrite1h }
 
     // Chaves curtas: o ledger pode ter centenas de milhares de registros.
     enum CodingKeys: String, CodingKey {
         case date = "d", model = "m", project = "p", input = "i", output = "o"
-        case cacheRead = "cr", cacheWrite5m = "c5", cacheWrite1h = "c1", fast = "f"
+        case cacheRead = "cr", cacheWrite5m = "c5", cacheWrite1h = "c1", fast = "f", session = "s"
     }
 }
 
@@ -35,11 +37,48 @@ nonisolated struct UsageTotals: Sendable {
     }
 }
 
-nonisolated struct Breakdown: Sendable, Identifiable {
-    let id: String
+/// Uma linha das listas de modelos ou projetos.
+nonisolated struct Breakdown: Sendable, Identifiable, Hashable {
+    enum Kind: String, Sendable, Hashable { case model, project }
+
+    var id: String { kind.rawValue + ":" + key }
+    let kind: Kind
+    /// Nome de exibição do modelo ou identidade do grupo de projeto.
+    let key: String
     let name: String
     let cost: Double
     let tokens: Int
+    /// Pastas somadas na linha (só projetos), para o tooltip.
+    var paths: [String] = []
+}
+
+nonisolated struct BreakdownSet: Sendable {
+    var models: [Breakdown] = []
+    var projects: [Breakdown] = []
+}
+
+/// Uma sessão do Claude Code dentro do detalhe de um projeto ou modelo.
+nonisolated struct SessionSummary: Sendable, Identifiable {
+    let id: String
+    let start: Date
+    let end: Date
+    let cost: Double
+    let messages: Int
+    /// Pasta onde a sessão rodou (a mais usada nela).
+    let project: String
+}
+
+/// Detalhe de um projeto ou modelo num período.
+nonisolated struct BreakdownDetail: Sendable {
+    var totals = UsageTotals()
+    /// Custo por dia nos últimos 14 dias (independe do período escolhido).
+    var daily: [DayCost] = []
+    /// Modelos usados no projeto, ou projetos que usaram o modelo.
+    var parts: [Breakdown] = []
+    /// Sessões mais caras do período.
+    var sessions: [SessionSummary] = []
+    /// Custo de registros sem sessão conhecida (logs apagados antes do app guardar a sessão).
+    var untrackedCost: Double = 0
 }
 
 nonisolated struct DayCost: Sendable, Identifiable {
@@ -95,8 +134,10 @@ nonisolated struct UsageSnapshot: Sendable {
     func period(_ kind: PeriodStat.Kind) -> PeriodStat? { periods.first { $0.kind == kind } }
     var today: UsageTotals { period(.today)?.totals ?? UsageTotals() }
     var daily: [DayCost] = []
-    var models: [Breakdown] = []
-    var projects: [Breakdown] = []
+    /// Listas de modelos e projetos para hoje, 7 dias e 30 dias.
+    var breakdowns: [PeriodStat.Kind: BreakdownSet] = [:]
+    var models: [Breakdown] { breakdowns[.month]?.models ?? [] }
+    var projects: [Breakdown] { breakdowns[.month]?.projects ?? [] }
     /// Todos os diretórios de trabalho já usados (para achar worktrees).
     var workingDirectories: [String] = []
     var lastActivity: Date?
@@ -108,7 +149,8 @@ actor UsageLedger {
     private struct FileCursor: Codable { var offset: UInt64 }
 
     private struct State: Codable {
-        var version = 1
+        /// 2: registros passaram a guardar a sessão.
+        var version = 2
         var records: [String: UsageRecord] = [:]
         var cursors: [String: FileCursor] = [:]
     }
@@ -117,6 +159,9 @@ actor UsageLedger {
     private var dirty = false
     /// Caminho do projeto -> identidade (pasta real ou remote git). Evita rodar git a cada snapshot.
     private var projectIdentities: [String: String] = [:]
+    /// Pasta de cada registro -> (pasta raiz depois de worktree/subpasta, identidade do grupo).
+    /// Recalculado a cada snapshot e usado pelo detalhe.
+    private var projectGroups: [String: (root: String, group: String)] = [:]
     /// Resolve a identidade de um projeto (pasta real ou remote git). Injetável nos testes.
     private let identityResolver: @Sendable (String) -> String
     private let storeURL: URL
@@ -145,7 +190,12 @@ actor UsageLedger {
         if let records {
             for (index, record) in records.enumerated() { state.records["test-\(index)"] = record }
         } else if let data = try? Data(contentsOf: storeURL),
-                  let loaded = try? JSONDecoder().decode(State.self, from: data) {
+                  var loaded = try? JSONDecoder().decode(State.self, from: data) {
+            if loaded.version < 2 {
+                // Relê os logs que ainda existem para preencher a sessão dos registros antigos.
+                loaded.cursors = [:]
+                loaded.version = 2
+            }
             state = loaded
         }
     }
@@ -219,7 +269,13 @@ actor UsageLedger {
             for line in candidates {
                 if let (key, record) = parse(line, fallbackProject: fallbackProject) {
                     // Uma mesma mensagem aparece em várias linhas (uma por bloco); fica a mais completa.
-                    if let existing = state.records[key], existing.output >= record.output { continue }
+                    if let existing = state.records[key], existing.output >= record.output {
+                        if existing.session == nil, let session = record.session {
+                            state.records[key]?.session = session
+                            changed = true
+                        }
+                        continue
+                    }
                     state.records[key] = record
                     changed = true
                 }
@@ -262,7 +318,8 @@ actor UsageLedger {
             cacheRead: int(usage, "cache_read_input_tokens"),
             cacheWrite5m: write5m,
             cacheWrite1h: write1h,
-            fast: usage["speed"] as? String == "fast"
+            fast: usage["speed"] as? String == "fast",
+            session: obj["sessionId"] as? String
         )
         return (key, record)
     }
@@ -291,9 +348,10 @@ actor UsageLedger {
 
         var snap = UsageSnapshot()
         var daily: [Date: (Double, Int)] = [:]
-        var models: [String: (Double, Int)] = [:]
-        var projects: [String: (Double, Int)] = [:]
+        var lists: [PeriodStat.Kind: BreakdownAccumulator] = [:]
         var directories = Set<String>()
+        refreshProjectGroups()
+        let listStarts = [PeriodStat.Kind.today, .week, .month].map { ($0, Self.periodStart($0, now: now)) }
         var recentEntries: [(date: Date, cost: Double, tokens: Int)] = []
 
         for record in state.records.values {
@@ -323,13 +381,9 @@ actor UsageLedger {
                 week.series[min(max(dayIndex - 23, 0), 6)] += cost
             }
 
-            let modelName = Pricing.displayName(for: record.model)
-            models[modelName, default: (0, 0)].0 += cost
-            models[modelName, default: (0, 0)].1 += record.totalTokens
-
-            let project = Self.repositoryPath(for: record.project)
-            projects[project, default: (0, 0)].0 += cost
-            projects[project, default: (0, 0)].1 += record.totalTokens
+            for (kind, start) in listStarts where date >= start {
+                lists[kind, default: BreakdownAccumulator()].add(record, cost: cost, group: projectGroups[record.project])
+            }
 
             if record.date >= chartStart {
                 let day = calendar.startOfDay(for: record.date)
@@ -345,31 +399,94 @@ actor UsageLedger {
             let value = daily[day] ?? (0, 0)
             return DayCost(day: day, cost: value.0, tokens: value.1)
         }
-        snap.models = models.map { Breakdown(id: $0.key, name: $0.key, cost: $0.value.0, tokens: $0.value.1) }
-            .sorted { $0.cost > $1.cost }
-        snap.projects = groupingByRepository(Self.mergingNestedProjects(projects))
+        for kind in [PeriodStat.Kind.today, .week, .month] {
+            let list = lists[kind] ?? BreakdownAccumulator()
+            snap.breakdowns[kind] = BreakdownSet(models: list.modelList(), projects: list.projectList())
+        }
         snap.workingDirectories = directories.sorted()
         return snap
     }
 
-    /// Junta pastas que são o mesmo projeto: symlinks para a mesma pasta
-    /// (ex.: ~/Projetos/atalho -> projeto) e clones do mesmo repositório (mesmo origin).
-    private func groupingByRepository(_ projects: [String: (Double, Int)]) -> [Breakdown] {
-        var groups: [String: [(path: String, cost: Double, tokens: Int)]] = [:]
-        for (path, value) in projects {
-            groups[projectIdentity(for: path), default: []].append((path, value.0, value.1))
+    /// Início de cada período das listas: hoje, últimos 7 dias ou últimos 30 dias (contando hoje).
+    static func periodStart(_ kind: PeriodStat.Kind, now: Date, calendar: Calendar = .current) -> Date {
+        let startOfToday = calendar.startOfDay(for: now)
+        let days = switch kind {
+        case .today: 0
+        case .week: 6
+        case .month: 29
         }
-        return groups.map { _, members in
-            let sorted = members.sorted { $0.cost > $1.cost }
-            // Nome da pasta real (symlink resolvido) da que mais gastou.
-            let name = URL(fileURLWithPath: sorted[0].path).resolvingSymlinksInPath().lastPathComponent
-            return Breakdown(
-                id: sorted.map(\.path).joined(separator: "\n"),
-                name: name,
-                cost: sorted.reduce(0) { $0 + $1.cost },
-                tokens: sorted.reduce(0) { $0 + $1.tokens }
-            )
-        }.sorted { $0.cost > $1.cost }
+        return calendar.date(byAdding: .day, value: -days, to: startOfToday) ?? startOfToday
+    }
+
+    /// Agrupa as pastas de todos os registros: worktree -> repositório, subpasta -> projeto pai
+    /// e, por fim, symlinks e clones do mesmo repositório numa só identidade.
+    private func refreshProjectGroups() {
+        let directories = Set(state.records.values.map(\.project))
+        guard directories.count != projectGroups.count || !directories.allSatisfy({ projectGroups[$0] != nil }) else { return }
+        let repositories = Set(directories.map(Self.repositoryPath(for:)))
+        var groups: [String: (root: String, group: String)] = [:]
+        for directory in directories {
+            let root = Self.nestedRoot(of: Self.repositoryPath(for: directory), among: repositories)
+            groups[directory] = (root, projectIdentity(for: root))
+        }
+        projectGroups = groups
+    }
+
+    /// Detalhe de uma linha (projeto ou modelo) no período escolhido.
+    func detail(for item: Breakdown, period: PeriodStat.Kind, now: Date = Date()) -> BreakdownDetail {
+        refreshProjectGroups()
+        let calendar = Calendar.current
+        let start = Self.periodStart(period, now: now)
+        let chartStart = calendar.date(byAdding: .day, value: -13, to: calendar.startOfDay(for: now)) ?? now
+
+        var detail = BreakdownDetail()
+        var parts = BreakdownAccumulator()
+        var daily: [Date: (Double, Int)] = [:]
+        var sessions: [String: (start: Date, end: Date, cost: Double, messages: Int, projects: [String: Int])] = [:]
+
+        for record in state.records.values {
+            let group = projectGroups[record.project]
+            switch item.kind {
+            case .project: guard group?.group == item.key else { continue }
+            case .model: guard Pricing.displayName(for: record.model) == item.key else { continue }
+            }
+            let cost = Pricing.cost(record)
+            if record.date >= chartStart {
+                let day = calendar.startOfDay(for: record.date)
+                daily[day, default: (0, 0)].0 += cost
+                daily[day, default: (0, 0)].1 += record.totalTokens
+            }
+            guard record.date >= start else { continue }
+            detail.totals.add(record, cost: cost)
+            parts.add(record, cost: cost, group: group)
+
+            guard let id = record.session else {
+                detail.untrackedCost += cost
+                continue
+            }
+            var session = sessions[id] ?? (record.date, record.date, 0, 0, [:])
+            session.start = min(session.start, record.date)
+            session.end = max(session.end, record.date)
+            session.cost += cost
+            session.messages += 1
+            session.projects[record.project, default: 0] += 1
+            sessions[id] = session
+        }
+
+        detail.daily = (0..<14).compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: offset, to: chartStart) else { return nil }
+            let value = daily[day] ?? (0, 0)
+            return DayCost(day: day, cost: value.0, tokens: value.1)
+        }
+        detail.parts = item.kind == .project ? parts.modelList() : parts.projectList()
+        detail.sessions = sessions.map { id, s in
+            SessionSummary(id: id, start: s.start, end: s.end, cost: s.cost, messages: s.messages,
+                           project: s.projects.max { $0.value < $1.value }?.key ?? "")
+        }
+        .sorted { $0.cost > $1.cost }
+        .prefix(10)
+        .map { $0 }
+        return detail
     }
 
     private func projectIdentity(for path: String) -> String {
@@ -411,6 +528,17 @@ actor UsageLedger {
     /// (ex.: "/app/backend" e "/app/frontend" entram em "/app").
     static func mergingNestedProjects(_ projects: [String: (Double, Int)]) -> [String: (Double, Int)] {
         let paths = Set(projects.keys)
+        var merged: [String: (Double, Int)] = [:]
+        for (path, value) in projects {
+            let root = nestedRoot(of: path, among: paths)
+            merged[root, default: (0, 0)].0 += value.0
+            merged[root, default: (0, 0)].1 += value.1
+        }
+        return merged
+    }
+
+    /// Ancestral mais alto de `path` que também está em `paths`; senão, o próprio caminho.
+    static func nestedRoot(of path: String, among paths: Set<String>) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
         // A home e as pastas logo abaixo dela (~/Projetos, ~/Desktop...) são contêineres,
         // não projetos: uma sessão aberta ali não deve absorver tudo o que está dentro.
@@ -418,19 +546,13 @@ actor UsageLedger {
             guard candidate.hasPrefix(home + "/") else { return false }
             return candidate.dropFirst(home.count + 1).contains("/")
         }
-        var merged: [String: (Double, Int)] = [:]
-        for (path, value) in projects {
-            // Ancestral mais alto que também é um projeto; senão, o próprio caminho.
-            var root = path
-            var current = URL(fileURLWithPath: path).deletingLastPathComponent().path
-            while current != "/" && !current.isEmpty {
-                if paths.contains(current) && canAbsorb(current) { root = current }
-                current = URL(fileURLWithPath: current).deletingLastPathComponent().path
-            }
-            merged[root, default: (0, 0)].0 += value.0
-            merged[root, default: (0, 0)].1 += value.1
+        var root = path
+        var current = URL(fileURLWithPath: path).deletingLastPathComponent().path
+        while current != "/" && !current.isEmpty {
+            if paths.contains(current) && canAbsorb(current) { root = current }
+            current = URL(fileURLWithPath: current).deletingLastPathComponent().path
         }
-        return merged
+        return root
     }
 
     /// "/repo/.claude/worktrees/abc" -> "/repo", para somar worktrees ao projeto de origem.
@@ -439,5 +561,38 @@ actor UsageLedger {
             return String(directory[..<range.lowerBound])
         }
         return directory
+    }
+}
+
+/// Soma custo e tokens por modelo e por grupo de projeto, lembrando as pastas de cada grupo.
+nonisolated struct BreakdownAccumulator {
+    private var models: [String: (cost: Double, tokens: Int)] = [:]
+    private var projects: [String: (cost: Double, tokens: Int, roots: [String: Double])] = [:]
+
+    mutating func add(_ record: UsageRecord, cost: Double, group: (root: String, group: String)?) {
+        let model = Pricing.displayName(for: record.model)
+        models[model, default: (0, 0)].cost += cost
+        models[model, default: (0, 0)].tokens += record.totalTokens
+
+        let root = group?.root ?? record.project
+        let key = group?.group ?? "path:" + root
+        projects[key, default: (0, 0, [:])].cost += cost
+        projects[key, default: (0, 0, [:])].tokens += record.totalTokens
+        projects[key, default: (0, 0, [:])].roots[root, default: 0] += cost
+    }
+
+    func modelList() -> [Breakdown] {
+        models.map { Breakdown(kind: .model, key: $0.key, name: $0.key, cost: $0.value.cost, tokens: $0.value.tokens) }
+            .sorted { $0.cost > $1.cost }
+    }
+
+    func projectList() -> [Breakdown] {
+        projects.map { key, value in
+            let roots = value.roots.sorted { $0.value > $1.value }.map(\.key)
+            // Nome da pasta real (symlink resolvido) da que mais gastou.
+            let name = roots.first.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().lastPathComponent } ?? key
+            return Breakdown(kind: .project, key: key, name: name, cost: value.cost, tokens: value.tokens, paths: roots)
+        }
+        .sorted { $0.cost > $1.cost }
     }
 }

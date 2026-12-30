@@ -86,6 +86,10 @@ final class NotchStore {
         isRefreshingUsage = false
     }
 
+    func detail(for item: Breakdown, period: PeriodStat.Kind) async -> BreakdownDetail {
+        await ledger.detail(for: item, period: period)
+    }
+
     func scanCleanup() async {
         scanGeneration += 1
         let generation = scanGeneration

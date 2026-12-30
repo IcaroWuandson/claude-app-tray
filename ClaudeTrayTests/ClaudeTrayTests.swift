@@ -5,9 +5,10 @@ import Testing
 // MARK: - Auxiliares
 
 /// Um registro que custa exatamente US$ 3 (1M tokens de entrada no Sonnet 4.6).
-func record(_ date: Date, project: String = "/tmp/projeto", model: String = "claude-sonnet-4-6") -> UsageRecord {
+func record(_ date: Date, project: String = "/tmp/projeto", model: String = "claude-sonnet-4-6",
+            session: String? = nil) -> UsageRecord {
     UsageRecord(date: date, model: model, project: project, input: 1_000_000, output: 0,
-                cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, fast: false)
+                cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, fast: false, session: session)
 }
 
 func tokens(model: String, input: Int = 0, output: Int = 0, cacheRead: Int = 0,
@@ -278,5 +279,86 @@ struct BudgetTests {
             record(date(daysAgo: 29, hour: 9)),
         ], identityResolver: { $0 }).snapshot(now: fixedNow)
         #expect(snap.monthToDate == 6)
+    }
+}
+
+// MARK: - Listas por período e detalhe
+
+struct BreakdownDetailTests {
+    let app = home + "/Projetos/app"
+    let atalho = home + "/Projetos/atalho"
+    let real = home + "/Projetos/real"
+
+    func ledger(_ records: [UsageRecord]) -> UsageLedger {
+        let atalho = atalho, real = real
+        return UsageLedger(storeURL: URL(fileURLWithPath: "/dev/null"), records: records, identityResolver: { path in
+            path == atalho || path == real ? "same" : "path:" + path
+        })
+    }
+
+    @Test func listasPorPeriodo() async {
+        let snap = await ledger([
+            record(date(daysAgo: 0, hour: 9), project: app),
+            record(date(daysAgo: 3, hour: 9), project: real, model: "claude-opus-5-5"),
+            record(date(daysAgo: 20, hour: 9), project: real),
+        ]).snapshot(now: fixedNow)
+
+        #expect(snap.breakdowns[.today]?.projects.map(\.name) == ["app"])
+        #expect(snap.breakdowns[.week]?.projects.map(\.name).sorted() == ["app", "real"])
+        #expect(snap.breakdowns[.month]?.projects.first?.name == "real")
+        // 1M tokens de entrada: Opus 5.5 custa US$ 4, Sonnet 4.6 US$ 3.
+        #expect(snap.breakdowns[.week]?.models.map(\.name) == ["Opus 5.5", "Sonnet 4.6"])
+        #expect(snap.breakdowns[.today]?.models.map(\.cost) == [3])
+    }
+
+    @Test func detalheDoProjetoAgrupado() async throws {
+        let ledger = ledger([
+            record(date(daysAgo: 0, hour: 9), project: atalho, session: "s1"),
+            record(date(daysAgo: 0, hour: 10), project: real, session: "s1"),
+            record(date(daysAgo: 1, hour: 9), project: real, model: "claude-opus-5-5", session: "s2"),
+            record(date(daysAgo: 2, hour: 9), project: real),                  // sem sessão
+            record(date(daysAgo: 2, hour: 9), project: app, session: "s3"),    // outro projeto
+            record(date(daysAgo: 40, hour: 9), project: real, session: "s4"),  // fora do período
+        ])
+        let snap = await ledger.snapshot(now: fixedNow)
+        let item = try #require(snap.breakdowns[.month]?.projects.first { $0.name == "real" })
+        #expect(Set(item.paths) == [atalho, real])
+
+        let detail = await ledger.detail(for: item, period: .month, now: fixedNow)
+        #expect(detail.totals.cost == 13)
+        #expect(detail.untrackedCost == 3)
+        #expect(detail.sessions.map(\.id) == ["s1", "s2"])
+        #expect(detail.sessions.first?.cost == 6)
+        #expect(detail.sessions.first?.messages == 2)
+        #expect(detail.sessions.first?.end.timeIntervalSince(detail.sessions.first!.start) == 3600)
+        #expect(detail.parts.map(\.name) == ["Sonnet 4.6", "Opus 5.5"])
+        #expect(detail.daily.count == 14)
+        #expect(detail.daily.last?.cost == 6)
+
+        let week = await ledger.detail(for: item, period: .today, now: fixedNow)
+        #expect(week.totals.cost == 6)
+    }
+
+    @Test func detalheDoModeloListaProjetos() async throws {
+        let ledger = ledger([
+            record(date(daysAgo: 0, hour: 9), project: app, model: "claude-opus-5-5"),
+            record(date(daysAgo: 0, hour: 9), project: app + "/backend", model: "claude-opus-5-5"),
+            record(date(daysAgo: 0, hour: 9), project: real, model: "claude-opus-5-5"),
+            record(date(daysAgo: 0, hour: 9), project: real),
+        ])
+        let snap = await ledger.snapshot(now: fixedNow)
+        let opus = try #require(snap.breakdowns[.today]?.models.first { $0.name == "Opus 5.5" })
+        let detail = await ledger.detail(for: opus, period: .today, now: fixedNow)
+        #expect(detail.totals.cost == 12)
+        #expect(detail.parts.map(\.name) == ["app", "real"])
+        #expect(detail.parts.map(\.cost) == [8, 4])
+    }
+
+    @Test func sessaoAntigaSemIdDecodifica() throws {
+        // Registros gravados antes da versão 2 não têm a chave "s".
+        let json = #"{"d":0,"m":"claude-opus-5-5","p":"/tmp","i":1,"o":2,"cr":0,"c5":0,"c1":0,"f":false}"#
+        let decoded = try JSONDecoder().decode(UsageRecord.self, from: Data(json.utf8))
+        #expect(decoded.session == nil)
+        #expect(decoded.output == 2)
     }
 }

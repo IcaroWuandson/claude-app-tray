@@ -76,10 +76,16 @@ struct TrayView: View {
 
 struct UsageView: View {
     let store: NotchStore
+    /// Período das listas de modelos e projetos.
+    @State private var listPeriod: PeriodStat.Kind = .month
+    /// Linha aberta no detalhe; nil mostra o resumo.
+    @State private var selected: Breakdown?
 
     var body: some View {
         let snap = store.snapshot
-        if !store.hasLoadedUsage {
+        if let selected {
+            BreakdownDetailView(store: store, item: selected, period: listPeriod) { self.selected = nil }
+        } else if !store.hasLoadedUsage {
             ProgressView("Lendo os logs do Claude Code…")
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -110,12 +116,21 @@ struct UsageView: View {
                             .padding(.top, 4)
                     }
 
-                    GroupBox("Modelos · 30 dias") {
-                        BreakdownList(items: snap.models, total: snap.periods.last?.totals.cost ?? 0)
+                    Picker("Período das listas", selection: $listPeriod) {
+                        ForEach([PeriodStat.Kind.today, .week, .month], id: \.self) { Text($0.shortLabel).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    let lists = snap.breakdowns[listPeriod] ?? BreakdownSet()
+                    let total = snap.period(listPeriod)?.totals.cost ?? 0
+
+                    GroupBox("Modelos · \(listPeriod.shortLabel)") {
+                        BreakdownList(items: lists.models, total: total) { selected = $0 }
                     }
 
-                    GroupBox("Projetos · 30 dias") {
-                        BreakdownList(items: snap.projects, total: snap.periods.last?.totals.cost ?? 0)
+                    GroupBox("Projetos · \(listPeriod.shortLabel)") {
+                        BreakdownList(items: lists.projects, total: total) { selected = $0 }
                     }
 
                     Text("Desde o início: \(Format.cost(snap.allTime.cost)) em \(Format.tokens(snap.allTime.tokens)) tokens. Preço de API; no plano Pro/Max você não paga por token.")
@@ -330,6 +345,8 @@ struct DailyCostChart: View {
 struct BreakdownList: View {
     let items: [Breakdown]
     let total: Double
+    /// Com ação, cada linha vira um botão que abre o detalhe.
+    var onSelect: ((Breakdown) -> Void)? = nil
 
     var body: some View {
         let shown = Array(items.prefix(5))
@@ -340,30 +357,46 @@ struct BreakdownList: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(shown) { item in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(item.name)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        if total > 0 {
-                            Text("\(Int((item.cost / total * 100).rounded()))%")
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(Format.cost(item.cost))
-                            .frame(minWidth: 64, alignment: .trailing)
-                    }
-                    .monospacedDigit()
-                    ProgressView(value: item.cost, total: max(maxCost, 0.0001))
-                        .progressViewStyle(.linear)
-                        .controlSize(.small)
+                if let onSelect {
+                    Button { onSelect(item) } label: { row(item, maxCost: maxCost, showsChevron: true) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Abre o detalhe")
+                } else {
+                    row(item, maxCost: maxCost, showsChevron: false)
                 }
-                .help(item.id)
-                .accessibilityElement(children: .combine)
             }
         }
         .padding(4)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ item: Breakdown, maxCost: Double, showsChevron: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(item.name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if total > 0 {
+                    Text("\(Int((item.cost / total * 100).rounded()))%")
+                        .foregroundStyle(.secondary)
+                }
+                Text(Format.cost(item.cost))
+                    .frame(minWidth: 64, alignment: .trailing)
+                if showsChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .monospacedDigit()
+            ProgressView(value: item.cost, total: max(maxCost, 0.0001))
+                .progressViewStyle(.linear)
+                .controlSize(.small)
+        }
+        .contentShape(Rectangle())
+        .help(item.paths.isEmpty ? item.name : item.paths.joined(separator: "\n"))
+        .accessibilityElement(children: .combine)
     }
 }
 
