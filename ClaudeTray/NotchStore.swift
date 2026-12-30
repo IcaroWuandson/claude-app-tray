@@ -48,28 +48,28 @@ final class NotchStore {
 
     var autoCleanEnabled: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.autoCleanEnabled) {
         didSet {
-            UserDefaults.standard.set(autoCleanEnabled, forKey: DefaultsKey.autoCleanEnabled)
-            if autoCleanEnabled { requestNotificationPermission() }
+            persist(autoCleanEnabled, forKey: DefaultsKey.autoCleanEnabled)
+            if autoCleanEnabled, persistsSettings { requestNotificationPermission() }
         }
     }
 
     var autoCleanFrequency: AutoCleanupFrequency =
         AutoCleanupFrequency(rawValue: UserDefaults.standard.string(forKey: DefaultsKey.autoCleanFrequency) ?? "") ?? .weekly {
-        didSet { UserDefaults.standard.set(autoCleanFrequency.rawValue, forKey: DefaultsKey.autoCleanFrequency) }
+        didSet { persist(autoCleanFrequency.rawValue, forKey: DefaultsKey.autoCleanFrequency) }
     }
 
     var autoCleanAge: AgeFilter =
         AgeFilter(rawValue: UserDefaults.standard.object(forKey: DefaultsKey.autoCleanAge) as? Int ?? -1) ?? AutoCleanup.defaultAge {
-        didSet { UserDefaults.standard.set(autoCleanAge.rawValue, forKey: DefaultsKey.autoCleanAge) }
+        didSet { persist(autoCleanAge.rawValue, forKey: DefaultsKey.autoCleanAge) }
     }
 
     var autoCleanKinds: Set<CleanupKind> = UserDefaults.standard.stringArray(forKey: DefaultsKey.autoCleanKinds)
         .map { Set($0.compactMap(CleanupKind.init(rawValue:))) } ?? AutoCleanup.defaultKinds {
-        didSet { UserDefaults.standard.set(autoCleanKinds.map(\.rawValue).sorted(), forKey: DefaultsKey.autoCleanKinds) }
+        didSet { persist(autoCleanKinds.map(\.rawValue).sorted(), forKey: DefaultsKey.autoCleanKinds) }
     }
 
     var lastAutoClean: Date? = UserDefaults.standard.object(forKey: DefaultsKey.lastAutoClean) as? Date {
-        didSet { UserDefaults.standard.set(lastAutoClean, forKey: DefaultsKey.lastAutoClean) }
+        didSet { persist(lastAutoClean, forKey: DefaultsKey.lastAutoClean) }
     }
 
     private(set) var isAutoCleaning = false
@@ -90,7 +90,40 @@ final class NotchStore {
         categories.values.reduce(0) { $0 + $1.bytes } + worktrees.reduce(0) { $0 + $1.bytes }
     }
 
-    private let ledger = UsageLedger()
+    private let ledger: UsageLedger
+    /// Falso nos stores de preview: o host de previews usa o mesmo bundle ID do app, então
+    /// gravar ali alteraria os ajustes de verdade.
+    private let persistsSettings: Bool
+
+    init() {
+        ledger = UsageLedger()
+        persistsSettings = true
+    }
+
+    /// Única porta de gravação dos ajustes.
+    fileprivate func persist(_ value: Any?, forKey key: String) {
+        guard persistsSettings else { return }
+        UserDefaults.standard.set(value, forKey: key)
+    }
+
+    /// Só para previews e imagens do README: um ledger em memória com dados de exemplo.
+    /// Não lê os logs nem altera os ajustes (atribuições no init não disparam os didSet).
+    init(previewRecords: [UsageRecord], dailyGoal: Double = 0, monthlyGoal: Double = 0,
+         categories: [CleanupKind: CleanupCategory] = [:], claudeFolderBytes: Int64 = 0) {
+        ledger = UsageLedger(storeURL: URL(fileURLWithPath: "/dev/null"), records: previewRecords,
+                             identityResolver: { "path:" + $0 })
+        persistsSettings = false
+        self.dailyGoal = dailyGoal
+        self.monthlyGoal = monthlyGoal
+        self.categories = categories
+        self.claudeFolderBytes = claudeFolderBytes
+    }
+
+    /// Monta o snapshot sem reler os logs (usado só pelos previews).
+    func loadPreviewSnapshot() async {
+        snapshot = await ledger.snapshot()
+        hasLoadedUsage = true
+    }
     private var refreshLoop: Task<Void, Never>?
     private var scanGeneration = 0
     private var lastScan = Date.distantPast
@@ -232,9 +265,9 @@ private enum DefaultsKey {
 
 extension NotchStore {
     fileprivate func goalDidChange(_ value: Double, key: String) {
-        UserDefaults.standard.set(max(value, 0), forKey: key)
+        persist(max(value, 0), forKey: key)
         // Pede permissão de notificação só quando a pessoa passa a usar metas.
-        if value > 0 { requestNotificationPermission() }
+        if value > 0, persistsSettings { requestNotificationPermission() }
     }
 
     fileprivate func requestNotificationPermission() {
@@ -259,7 +292,7 @@ extension NotchStore {
             if level == .over { sent.append(Budget.alertKey(period, level: .warning, now: now)) }
             Notifier.post(id: key, title: Self.alertTitle(period, level), body: alertBody(period, spent: spent, goal: goal))
         }
-        defaults.set(Array(sent.suffix(60)), forKey: DefaultsKey.sentAlerts)
+        persist(Array(sent.suffix(60)), forKey: DefaultsKey.sentAlerts)
     }
 
     private static func alertTitle(_ period: BudgetPeriod, _ level: BudgetLevel) -> String {

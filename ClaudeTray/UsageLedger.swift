@@ -215,16 +215,24 @@ actor UsageLedger {
             loaded.version = 2
         }
         // Registros iguais repetem o mesmo projeto/modelo/sessão milhares de vezes: compartilha.
+        // Tabela local: no init do ator ainda não dá para chamar métodos isolados como `intern`.
+        var table: [String: String] = [:]
+        func shared(_ value: String) -> String {
+            if let existing = table[value] { return existing }
+            table[value] = value
+            return value
+        }
         var records: [String: UsageRecord] = [:]
         records.reserveCapacity(loaded.records.count)
         for (key, var record) in loaded.records {
-            record.model = intern(record.model)
-            record.project = intern(record.project)
-            record.session = record.session.map(intern)
+            record.model = shared(record.model)
+            record.project = shared(record.project)
+            record.session = record.session.map(shared)
             records[key] = record
         }
         loaded.records = records
         state = loaded
+        internedStrings = table
     }
 
     /// Devolve uma instância única de cada texto repetido. Strings do Swift são copiadas por

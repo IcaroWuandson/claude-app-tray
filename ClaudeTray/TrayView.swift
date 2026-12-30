@@ -10,7 +10,12 @@ enum TrayTab: String, CaseIterable, Identifiable {
 /// Conteúdo do popover da barra de menus.
 struct TrayView: View {
     let store: NotchStore
-    @State private var tab: TrayTab = .usage
+    @State private var tab: TrayTab
+
+    init(store: NotchStore, tab: TrayTab = .usage) {
+        self.store = store
+        _tab = State(initialValue: tab)
+    }
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
