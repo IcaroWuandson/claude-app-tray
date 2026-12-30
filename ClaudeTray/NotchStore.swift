@@ -169,6 +169,14 @@ nonisolated enum Format {
         weekdayFormatter.string(from: date).replacingOccurrences(of: ".", with: "")
     }
 
+    /// "1 h 12 min", "45 min".
+    static func duration(_ interval: TimeInterval) -> String {
+        let minutes = Int((interval / 60).rounded(.up))
+        let hours = minutes / 60
+        if hours == 0 { return "\(minutes) min" }
+        return minutes % 60 == 0 ? "\(hours) h" : "\(hours) h \(minutes % 60) min"
+    }
+
     static func integer(_ value: Int) -> String {
         value.formatted(.number.locale(locale))
     }

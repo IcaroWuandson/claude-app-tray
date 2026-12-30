@@ -12,7 +12,8 @@ O ícone ✦ fica na barra de menus com o custo de hoje ao lado. Um clique abre 
 
 | O que mostra | Detalhe |
 |---|---|
-| Hoje, últimas 5 h, 7 dias, 30 dias | Custo, tokens e respostas, com a variação contra o período anterior equivalente (hoje é comparado com ontem até a mesma hora). |
+| Hoje, 7 dias, 30 dias | Custo, tokens e respostas, com a variação contra o período anterior equivalente (hoje é comparado com ontem até a mesma hora). |
+| Bloco atual | O bloco de 5 h do plano Pro/Max: custo, horário em que renova, tempo restante, ritmo (US$/h) e projeção até o fim do bloco. |
 | Custo por dia | Gráfico dos últimos 14 dias; passe o mouse para ver o valor do dia. |
 | Modelos e projetos | Custo e participação de cada um nos últimos 30 dias. Passe o mouse num projeto para ver os caminhos somados nele. |
 
@@ -24,6 +25,10 @@ O projeto de cada resposta é a pasta onde a sessão foi aberta. Para não espal
 - **Subpastas** somam no projeto pai quando o pai também tem sessões. Exemplo: `app/backend` e `app/frontend` entram em `app`. A home e as pastas logo abaixo dela (`~/Projetos`, `~/Desktop`) nunca absorvem outros projetos.
 - **Symlinks** contam como a pasta real, com o nome dela. Exemplo: `~/Projetos/atalho → projeto` aparece como `projeto`.
 - **Clones do mesmo repositório** (pastas que são raiz de um repo git com o mesmo `origin`) viram uma linha só.
+
+### Bloco de 5 h
+
+O limite do plano Pro/Max é contado em blocos de 5 h. Um bloco começa na **hora cheia** da primeira mensagem (uma mensagem às 10:37 abre o bloco das 10:00 às 15:00), e a primeira mensagem depois do fim abre o próximo. O app reconstrói os blocos a partir das últimas 48 h de uso. O ritmo é o custo dividido pelo tempo desde a primeira mensagem do bloco (no mínimo 10 min), e a projeção supõe que esse ritmo se mantém.
 
 ### De onde vêm os números
 

@@ -80,14 +80,15 @@ struct UsageView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     GroupBox {
-                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 14) {
-                            ForEach(Array(stride(from: 0, to: snap.periods.count, by: 2)), id: \.self) { index in
-                                GridRow {
-                                    MetricView(period: snap.periods[index])
-                                    if index + 1 < snap.periods.count {
-                                        MetricView(period: snap.periods[index + 1])
-                                    }
-                                }
+                        // Hoje e bloco atual em cima; 7 e 30 dias embaixo.
+                        Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 14) {
+                            GridRow {
+                                if let today = snap.period(.today) { MetricView(period: today) }
+                                BlockView(block: snap.block)
+                            }
+                            GridRow {
+                                if let week = snap.period(.week) { MetricView(period: week) }
+                                if let month = snap.period(.month) { MetricView(period: month) }
                             }
                         }
                         .padding(6)
@@ -152,6 +153,49 @@ struct MetricView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Bloco de 5 h do plano: custo, quando renova e o ritmo de gasto.
+struct BlockView: View {
+    let block: UsageBlock?
+
+    var body: some View {
+        // Atualiza a contagem regressiva a cada minuto, sem esperar o refresh dos logs.
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let now = context.date
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Bloco atual", systemImage: "clock")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if let block, now < block.end {
+                    Text(Format.cost(block.cost))
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                    Text("renova às \(block.end.formatted(date: .omitted, time: .shortened)) · faltam \(Format.duration(block.remaining(at: now)))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    ProgressView(value: block.progress(at: now))
+                        .controlSize(.mini)
+                        .padding(.vertical, 2)
+                    Text("\(Format.cost(block.burnRate(at: now)))/h · fim ≈ \(Format.cost(block.projectedCost(at: now)))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                } else {
+                    Text("Nenhum bloco ativo")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                    Text("O próximo começa na sua próxima mensagem.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -422,4 +466,15 @@ extension AgeFilter {
         case .month: "30 dias"
         }
     }
+}
+
+#Preview("Bloco atual") {
+    let start = Calendar.current.dateInterval(of: .hour, for: .now)?.start.addingTimeInterval(-3600) ?? .now
+    HStack(alignment: .top, spacing: 16) {
+        BlockView(block: UsageBlock(start: start, cost: 18.4, tokens: 21_000_000, messages: 230,
+                                    firstActivity: start.addingTimeInterval(600), lastActivity: .now))
+        BlockView(block: nil)
+    }
+    .padding()
+    .frame(width: 440)
 }

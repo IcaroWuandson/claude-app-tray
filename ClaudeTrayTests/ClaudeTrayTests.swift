@@ -176,3 +176,62 @@ struct SnapshotTests {
         #expect(snap.projects.map(\.cost) == [9, 6])
     }
 }
+
+// MARK: - Bloco de 5 h
+
+struct UsageBlockTests {
+    /// Hoje (29/12) às `hour`:`minute`.
+    func at(_ hour: Int, _ minute: Int = 0) -> Date {
+        Calendar.current.date(byAdding: .minute, value: hour * 60 + minute, to: Calendar.current.startOfDay(for: fixedNow))!
+    }
+
+    func entry(_ date: Date, cost: Double = 1) -> (date: Date, cost: Double, tokens: Int) { (date, cost, 100) }
+
+    @Test func comecaNaHoraCheiaEDura5h() throws {
+        let block = try #require(UsageBlocks.current([entry(at(10, 37)), entry(at(12, 5))], now: at(13)))
+        #expect(block.start == at(10))
+        #expect(block.end == at(15))
+        #expect(block.cost == 2)
+        #expect(block.messages == 2)
+        #expect(block.remaining(at: at(13)) == 2 * 3600)
+    }
+
+    @Test func mensagemDepoisDoFimAbreBlocoNovo() throws {
+        // 8:10 abre o bloco 8h–13h; 13:20 já está fora, abre o 13h–18h.
+        let block = try #require(UsageBlocks.current([entry(at(8, 10)), entry(at(12, 59)), entry(at(13, 20), cost: 5)], now: at(14)))
+        #expect(block.start == at(13))
+        #expect(block.cost == 5)
+    }
+
+    @Test func blocoEncadeadoNaoUsaAPrimeiraMensagemDoDia() throws {
+        // Uso contínuo: 6:30 → bloco 6h–11h; 11:15 → 11h–16h. Às 12h, o atual é 11h–16h.
+        let entries = stride(from: 0, through: 330, by: 15).map { entry(at(6, 30 + $0)) }
+        let block = try #require(UsageBlocks.current(entries, now: at(12, 1)))
+        #expect(block.start == at(11))
+    }
+
+    @Test func blocoExpiradoNaoAparece() {
+        #expect(UsageBlocks.current([entry(at(8))], now: at(13)) == nil)
+        #expect(UsageBlocks.current([], now: at(13)) == nil)
+    }
+
+    @Test func ritmoEProjecao() throws {
+        // US$ 4 em 1 h desde a primeira mensagem → US$ 4/h; faltam 4 h (bloco 10h–15h) → fim ≈ US$ 20.
+        let block = try #require(UsageBlocks.current([entry(at(10), cost: 1), entry(at(10, 50), cost: 3)], now: at(11)))
+        #expect(abs(block.burnRate(at: at(11)) - 4) < 1e-9)
+        #expect(abs(block.projectedCost(at: at(11)) - 20) < 1e-9)
+    }
+
+    @Test func snapshotTrazOBlocoAtual() async {
+        let snap = await UsageLedger(storeURL: URL(fileURLWithPath: "/dev/null"),
+                                     records: [record(date(daysAgo: 0, hour: 14))],
+                                     identityResolver: { $0 }).snapshot(now: fixedNow)
+        #expect(snap.block?.start == date(daysAgo: 0, hour: 14))
+        #expect(snap.block?.cost == 3)
+    }
+
+    @Test(arguments: [(45.0 * 60, "45 min"), (72.0 * 60, "1 h 12 min"), (2.0 * 3600, "2 h"), (30.0, "1 min")])
+    func duracao(interval: TimeInterval, expected: String) {
+        #expect(Format.duration(interval) == expected)
+    }
+}

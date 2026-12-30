@@ -51,7 +51,7 @@ nonisolated struct DayCost: Sendable, Identifiable {
 
 /// Uma métrica da faixa do topo: o período, o anterior equivalente e a série do minigráfico.
 nonisolated struct PeriodStat: Sendable, Identifiable {
-    enum Kind: String, Sendable { case today, last5h, week, month }
+    enum Kind: String, Sendable { case today, week, month }
     var id: Kind { kind }
     let kind: Kind
     var totals = UsageTotals()
@@ -62,7 +62,6 @@ nonisolated struct PeriodStat: Sendable, Identifiable {
     var label: String {
         switch kind {
         case .today: "Hoje"
-        case .last5h: "Últimas 5 h"
         case .week: "7 dias"
         case .month: "30 dias"
         }
@@ -71,7 +70,6 @@ nonisolated struct PeriodStat: Sendable, Identifiable {
     var comparison: String {
         switch kind {
         case .today: "vs ontem até agora"
-        case .last5h: "vs 5 h anteriores"
         case .week: "vs 7 dias antes"
         case .month: "vs 30 dias antes"
         }
@@ -80,7 +78,6 @@ nonisolated struct PeriodStat: Sendable, Identifiable {
     var symbol: String {
         switch kind {
         case .today: "sun.max"
-        case .last5h: "clock"
         case .week: "calendar"
         case .month: "chart.bar"
         }
@@ -90,8 +87,11 @@ nonisolated struct PeriodStat: Sendable, Identifiable {
 nonisolated struct UsageSnapshot: Sendable {
     var periods: [PeriodStat] = []
     var allTime = UsageTotals()
+    /// Bloco de 5 h do plano em andamento, se houver.
+    var block: UsageBlock?
 
-    var today: UsageTotals { periods.first { $0.kind == .today }?.totals ?? UsageTotals() }
+    func period(_ kind: PeriodStat.Kind) -> PeriodStat? { periods.first { $0.kind == kind } }
+    var today: UsageTotals { period(.today)?.totals ?? UsageTotals() }
     var daily: [DayCost] = []
     var models: [Breakdown] = []
     var projects: [Breakdown] = []
@@ -279,11 +279,10 @@ actor UsageLedger {
         let weekStart = daysBack(6)
         let monthStart = daysBack(29)
         let chartStart = daysBack(13)
-        let fiveHoursAgo = now.addingTimeInterval(-5 * 3600)
+        let blockWindowStart = now.addingTimeInterval(-48 * 3600)
         let currentHour = calendar.component(.hour, from: now)
 
         var today = PeriodStat(kind: .today, series: Array(repeating: 0, count: currentHour + 1))
-        var last5h = PeriodStat(kind: .last5h, series: Array(repeating: 0, count: 10)) // blocos de 30 min
         var week = PeriodStat(kind: .week, series: Array(repeating: 0, count: 7))
         var month = PeriodStat(kind: .month, series: Array(repeating: 0, count: 30))
 
@@ -292,6 +291,7 @@ actor UsageLedger {
         var models: [String: (Double, Int)] = [:]
         var projects: [String: (Double, Int)] = [:]
         var directories = Set<String>()
+        var recentEntries: [(date: Date, cost: Double, tokens: Int)] = []
 
         for record in state.records.values {
             let cost = Pricing.cost(record)
@@ -302,7 +302,6 @@ actor UsageLedger {
 
             // Períodos anteriores, para o rodapé de variação.
             if date >= daysBack(1), date < now.addingTimeInterval(-86_400) { today.previousCost += cost }
-            if date >= now.addingTimeInterval(-10 * 3600), date < fiveHoursAgo { last5h.previousCost += cost }
             if date >= daysBack(13), date < weekStart { week.previousCost += cost }
             if date >= daysBack(59), date < monthStart { month.previousCost += cost }
 
@@ -310,10 +309,7 @@ actor UsageLedger {
                 today.totals.add(record, cost: cost)
                 today.series[min(calendar.component(.hour, from: date), currentHour)] += cost
             }
-            if date >= fiveHoursAgo {
-                last5h.totals.add(record, cost: cost)
-                last5h.series[min(Int(date.timeIntervalSince(fiveHoursAgo) / 1800), 9)] += cost
-            }
+            if date >= blockWindowStart { recentEntries.append((date, cost, record.totalTokens)) }
             guard date >= monthStart else { continue }
             let dayIndex = calendar.dateComponents([.day], from: monthStart, to: calendar.startOfDay(for: date)).day ?? 0
             month.totals.add(record, cost: cost)
@@ -338,7 +334,8 @@ actor UsageLedger {
             }
         }
 
-        snap.periods = [today, last5h, week, month]
+        snap.periods = [today, week, month]
+        snap.block = UsageBlocks.current(recentEntries, now: now)
         snap.daily = (0..<14).compactMap { offset in
             guard let day = calendar.date(byAdding: .day, value: offset, to: chartStart) else { return nil }
             let value = daily[day] ?? (0, 0)
