@@ -113,6 +113,8 @@ actor UsageLedger {
 
     private var state = State()
     private var dirty = false
+    /// Caminho do projeto -> identidade (pasta real ou remote git). Evita rodar git a cada snapshot.
+    private var projectIdentities: [String: String] = [:]
     private let storeURL: URL
     private let isoFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -330,11 +332,64 @@ actor UsageLedger {
         }
         snap.models = models.map { Breakdown(id: $0.key, name: $0.key, cost: $0.value.0, tokens: $0.value.1) }
             .sorted { $0.cost > $1.cost }
-        snap.projects = Self.mergingNestedProjects(projects).map {
-            Breakdown(id: $0.key, name: URL(fileURLWithPath: $0.key).lastPathComponent, cost: $0.value.0, tokens: $0.value.1)
-        }.sorted { $0.cost > $1.cost }
+        snap.projects = groupingByRepository(Self.mergingNestedProjects(projects))
         snap.workingDirectories = directories.sorted()
         return snap
+    }
+
+    /// Junta pastas que são o mesmo projeto: symlinks para a mesma pasta
+    /// (ex.: ~/Projetos/atalho -> projeto) e clones do mesmo repositório (mesmo origin).
+    private func groupingByRepository(_ projects: [String: (Double, Int)]) -> [Breakdown] {
+        var groups: [String: [(path: String, cost: Double, tokens: Int)]] = [:]
+        for (path, value) in projects {
+            groups[projectIdentity(for: path), default: []].append((path, value.0, value.1))
+        }
+        return groups.map { _, members in
+            let sorted = members.sorted { $0.cost > $1.cost }
+            // Nome da pasta real (symlink resolvido) da que mais gastou.
+            let name = URL(fileURLWithPath: sorted[0].path).resolvingSymlinksInPath().lastPathComponent
+            return Breakdown(
+                id: sorted.map(\.path).joined(separator: "\n"),
+                name: name,
+                cost: sorted.reduce(0) { $0 + $1.cost },
+                tokens: sorted.reduce(0) { $0 + $1.tokens }
+            )
+        }.sorted { $0.cost > $1.cost }
+    }
+
+    private func projectIdentity(for path: String) -> String {
+        if let cached = projectIdentities[path] { return cached }
+        let identity = Self.readProjectIdentity(at: path)
+        projectIdentities[path] = identity
+        return identity
+    }
+
+    private static func readProjectIdentity(at path: String) -> String {
+        let realPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        guard FileManager.default.fileExists(atPath: realPath) else { return "path:" + realPath }
+        // Só usa o remote se a pasta for a raiz do repo; subpastas soltas de um monorepo
+        // continuam separadas (as aninhadas já foram tratadas por mergingNestedProjects).
+        let top = CleanupScanner.git(["-C", realPath, "rev-parse", "--show-toplevel"])
+        guard top.status == 0,
+              URL(fileURLWithPath: top.output).resolvingSymlinksInPath().standardizedFileURL.path == realPath
+        else { return "path:" + realPath }
+
+        let remote = CleanupScanner.git(["-C", realPath, "config", "--get", "remote.origin.url"])
+        guard remote.status == 0, !remote.output.isEmpty else { return "path:" + realPath }
+        return "remote:" + normalizeRemote(remote.output)
+    }
+
+    /// "git@github.com:User/repo.git" e "https://github.com/User/repo" -> "github.com/user/repo".
+    static func normalizeRemote(_ url: String) -> String {
+        var s = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = s.range(of: "://") { s = String(s[range.upperBound...]) }
+        if let at = s.firstIndex(of: "@"), !s[..<at].contains("/") { s = String(s[s.index(after: at)...]) }
+        if let colon = s.firstIndex(of: ":"), !s[..<colon].contains("/") {
+            s.replaceSubrange(colon...colon, with: "/")
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        if s.hasSuffix(".git") { s.removeLast(4) }
+        return s.lowercased()
     }
 
     /// Soma subpastas ao projeto pai quando o pai também aparece como projeto

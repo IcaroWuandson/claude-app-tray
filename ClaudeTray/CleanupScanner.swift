@@ -223,7 +223,7 @@ nonisolated enum CleanupScanner {
         return FileManager.default.fileExists(atPath: worktree.path.path) ? 0 : worktree.bytes
     }
 
-    private static func git(_ arguments: [String]) -> (status: Int32, output: String) {
+    static func git(_ arguments: [String]) -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = arguments
