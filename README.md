@@ -14,7 +14,16 @@ O ícone ✦ fica na barra de menus com o custo de hoje ao lado. Um clique abre 
 |---|---|
 | Hoje, últimas 5 h, 7 dias, 30 dias | Custo, tokens e respostas, com a variação contra o período anterior equivalente (hoje é comparado com ontem até a mesma hora). |
 | Custo por dia | Gráfico dos últimos 14 dias; passe o mouse para ver o valor do dia. |
-| Modelos e projetos | Custo e participação de cada um nos últimos 30 dias. Worktrees somam no projeto de origem. |
+| Modelos e projetos | Custo e participação de cada um nos últimos 30 dias. Passe o mouse num projeto para ver os caminhos somados nele. |
+
+### Como os projetos são agrupados
+
+O projeto de cada resposta é a pasta onde a sessão foi aberta. Para não espalhar o mesmo projeto em várias linhas:
+
+- **Worktrees** (`<repo>/.claude/worktrees/*`) somam no repositório de origem.
+- **Subpastas** somam no projeto pai quando o pai também tem sessões. Exemplo: `app/backend` e `app/frontend` entram em `app`. A home e as pastas logo abaixo dela (`~/Projetos`, `~/Desktop`) nunca absorvem outros projetos.
+- **Symlinks** contam como a pasta real, com o nome dela. Exemplo: `~/Projetos/atalho → projeto` aparece como `projeto`.
+- **Clones do mesmo repositório** (pastas que são raiz de um repo git com o mesmo `origin`) viram uma linha só.
 
 ### De onde vêm os números
 
@@ -68,7 +77,7 @@ O macOS decide a posição do ícone na barra de menus. Para mudar, segure ⌘ e
 | `ClaudeTray/TrayController.swift` | `NSStatusItem` + `NSPopover`; mantém o custo de hoje ao lado do ícone. |
 | `ClaudeTray/TrayView.swift` | Interface do popover em SwiftUI, só com componentes do sistema. |
 | `ClaudeTray/NotchStore.swift` | Estado observável, atualização periódica e formatação em pt-BR. |
-| `ClaudeTray/UsageLedger.swift` | Leitura incremental dos `.jsonl`, deduplicação por mensagem e agregação. |
+| `ClaudeTray/UsageLedger.swift` | Leitura incremental dos `.jsonl`, deduplicação por mensagem, agregação e agrupamento de projetos. |
 | `ClaudeTray/CleanupScanner.swift` | Varredura, exclusão e remoção de worktrees. |
 | `ClaudeTray/Pricing.swift` | Preços por modelo e cálculo de custo. |
 | `ClaudeTray/AppIcon.icon` | Ícone no formato do Icon Composer (Liquid Glass). |
