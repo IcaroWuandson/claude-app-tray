@@ -1,0 +1,78 @@
+# Claude Tray
+
+<img src="docs/icon.png" alt="Ícone do Claude Tray: um medidor em arco com a estrela do Claude" width="128" align="right">
+
+App de **barra de menus para macOS** que mostra quanto o **Claude Code** está custando e limpa os arquivos que ele acumula no disco.
+
+O ícone ✦ fica na barra de menus com o custo de hoje ao lado. Um clique abre um popover nativo com duas abas: **Uso** e **Limpeza**.
+
+> Os valores são calculados a **preço de API**. No plano Pro/Max você não paga por token: o número serve para ver quanto do plano está sendo consumido.
+
+## Uso
+
+| O que mostra | Detalhe |
+|---|---|
+| Hoje, últimas 5 h, 7 dias, 30 dias | Custo, tokens e respostas, com a variação contra o período anterior equivalente (hoje é comparado com ontem até a mesma hora). |
+| Custo por dia | Gráfico dos últimos 14 dias; passe o mouse para ver o valor do dia. |
+| Modelos e projetos | Custo e participação de cada um nos últimos 30 dias. Worktrees somam no projeto de origem. |
+
+### De onde vêm os números
+
+O app lê as transcrições em `~/.claude/projects/**/*.jsonl` (também `~/.config/claude/projects` e `$CLAUDE_CONFIG_DIR`). Cada resposta do modelo traz o `usage` da API: tokens de entrada, saída, escrita de cache (5 min e 1 h) e leitura de cache.
+
+- A leitura é **incremental**: na primeira vez lê tudo (cerca de 12 s para 4,5 GB de logs); depois, só o que foi acrescentado, a cada 30 s.
+- O resumo fica em `~/Library/Application Support/ClaudeNotch/ledger.json`. Por isso **o histórico de custo sobrevive à limpeza**: o app contabiliza os logs antes de apagá-los.
+- A tabela de preços está em [`MyApp/Pricing.swift`](MyApp/Pricing.swift). Modelos que ainda não estão nela usam o preço do mais recente da mesma família.
+
+## Limpeza
+
+O Claude Code guarda muita coisa em `~/.claude`. Na prática, o que mais ocupa são as **transcrições de subagents e workflows**: uma única sessão pode passar de 1 GB.
+
+| Categoria | Onde fica | Efeito de apagar |
+|---|---|---|
+| Transcrições de subagents | `projects/*/<sessão>/subagents` | Nenhum no uso normal. |
+| Resultados de ferramentas | `projects/*/<sessão>/tool-results` e `workflows` | Nenhum no uso normal. |
+| Histórico de sessões | `projects/*/<sessão>.jsonl` | A sessão some do `/resume`. O custo continua no app. |
+| Checkpoints de arquivos | `file-history` | Perde os pontos de restauração do `/rewind`. |
+| Caches e snapshots | `cache`, `paste-cache`, `shell-snapshots`, `debug`, `~/Library/Caches/claude-cli-nodejs` | Nenhum. |
+| Worktrees | `<repo>/.claude/worktrees/*` | Removidos com `git worktree remove --force` e `git worktree prune`. O branch continua no repositório. |
+
+Regras de segurança:
+
+- Só entram arquivos mais antigos que o filtro escolhido (1 hora, 1 dia, 7 dias ou 30 dias). **Nada modificado na última hora é tocado**, para não atrapalhar sessões abertas.
+- Toda exclusão pede confirmação. Worktrees com alterações não commitadas aparecem com aviso, repetido no diálogo.
+- Os arquivos são apagados de vez, **sem passar pelo Lixo**, porque senão o espaço não volta.
+- "Limpar tudo, menos sessões" deixa de fora o histórico de sessões.
+
+## Instalar
+
+Requer **macOS 27.3 ou posterior** e um Mac com **Apple Silicon**.
+
+```bash
+xcodebuild -scheme MyApp -configuration Release -derivedDataPath /tmp/claudetray-build build
+ditto /tmp/claudetray-build/Build/Products/Release/MyApp.app ~/Applications/"Claude Tray.app"
+open ~/Applications/"Claude Tray.app"
+```
+
+Para abrir junto com o Mac: no popover, menu ⋯ → **Abrir ao iniciar sessão**.
+
+O macOS decide a posição do ícone na barra de menus. Para mudar, segure ⌘ e arraste o ícone; o app lembra a posição.
+
+> O build é assinado só localmente (sem Developer ID nem notarização). Em outro Mac, o macOS bloqueia na primeira abertura: clique com o botão direito no app → **Abrir**.
+
+## Por dentro
+
+| Arquivo | Papel |
+|---|---|
+| `MyApp/MyApp.swift` | Ponto de entrada; o app não tem janela nem ícone no Dock (`LSUIElement`). |
+| `MyApp/TrayController.swift` | `NSStatusItem` + `NSPopover`; mantém o custo de hoje ao lado do ícone. |
+| `MyApp/TrayView.swift` | Interface do popover em SwiftUI, só com componentes do sistema. |
+| `MyApp/NotchStore.swift` | Estado observável, atualização periódica e formatação em pt-BR. |
+| `MyApp/UsageLedger.swift` | Leitura incremental dos `.jsonl`, deduplicação por mensagem e agregação. |
+| `MyApp/CleanupScanner.swift` | Varredura, exclusão e remoção de worktrees. |
+| `MyApp/Pricing.swift` | Preços por modelo e cálculo de custo. |
+| `MyApp/AppIcon.icon` | Ícone no formato do Icon Composer (Liquid Glass). |
+
+O App Sandbox está **desligado**: o app precisa ler `~/.claude` e as pastas dos seus repositórios.
+
+> O nome do target ainda é `MyApp`, e a pasta de dados é `ClaudeNotch`: o app começou como um painel no notch e virou app de barra de menus.

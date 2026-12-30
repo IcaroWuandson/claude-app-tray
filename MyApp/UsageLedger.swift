@@ -1,0 +1,347 @@
+import Foundation
+
+/// Uma resposta do modelo, com os tokens cobrados.
+nonisolated struct UsageRecord: Codable, Sendable {
+    var date: Date
+    var model: String
+    var project: String
+    var input: Int
+    var output: Int
+    var cacheRead: Int
+    var cacheWrite5m: Int
+    var cacheWrite1h: Int
+    var fast: Bool
+
+    var totalTokens: Int { input + output + cacheRead + cacheWrite5m + cacheWrite1h }
+
+    // Chaves curtas: o ledger pode ter centenas de milhares de registros.
+    enum CodingKeys: String, CodingKey {
+        case date = "d", model = "m", project = "p", input = "i", output = "o"
+        case cacheRead = "cr", cacheWrite5m = "c5", cacheWrite1h = "c1", fast = "f"
+    }
+}
+
+nonisolated struct UsageTotals: Sendable {
+    var cost: Double = 0
+    var tokens: Int = 0
+    var outputTokens: Int = 0
+    var messages: Int = 0
+
+    mutating func add(_ r: UsageRecord, cost c: Double) {
+        cost += c
+        tokens += r.totalTokens
+        outputTokens += r.output
+        messages += 1
+    }
+}
+
+nonisolated struct Breakdown: Sendable, Identifiable {
+    let id: String
+    let name: String
+    let cost: Double
+    let tokens: Int
+}
+
+nonisolated struct DayCost: Sendable, Identifiable {
+    var id: Date { day }
+    let day: Date
+    let cost: Double
+    let tokens: Int
+}
+
+/// Uma métrica da faixa do topo: o período, o anterior equivalente e a série do minigráfico.
+nonisolated struct PeriodStat: Sendable, Identifiable {
+    enum Kind: String, Sendable { case today, last5h, week, month }
+    var id: Kind { kind }
+    let kind: Kind
+    var totals = UsageTotals()
+    /// Custo do período anterior de mesmo tamanho (ontem até esta hora, 5 h antes…).
+    var previousCost: Double = 0
+    var series: [Double]
+
+    var label: String {
+        switch kind {
+        case .today: "Hoje"
+        case .last5h: "Últimas 5 h"
+        case .week: "7 dias"
+        case .month: "30 dias"
+        }
+    }
+
+    var comparison: String {
+        switch kind {
+        case .today: "vs ontem até agora"
+        case .last5h: "vs 5 h anteriores"
+        case .week: "vs 7 dias antes"
+        case .month: "vs 30 dias antes"
+        }
+    }
+
+    var symbol: String {
+        switch kind {
+        case .today: "sun.max"
+        case .last5h: "clock"
+        case .week: "calendar"
+        case .month: "chart.bar"
+        }
+    }
+}
+
+nonisolated struct UsageSnapshot: Sendable {
+    var periods: [PeriodStat] = []
+    var allTime = UsageTotals()
+
+    var today: UsageTotals { periods.first { $0.kind == .today }?.totals ?? UsageTotals() }
+    var daily: [DayCost] = []
+    var models: [Breakdown] = []
+    var projects: [Breakdown] = []
+    /// Todos os diretórios de trabalho já usados (para achar worktrees).
+    var workingDirectories: [String] = []
+    var lastActivity: Date?
+}
+
+/// Lê os logs .jsonl do Claude Code de forma incremental e guarda um "livro-razão" próprio,
+/// para que o histórico de custo sobreviva mesmo depois que a limpeza apaga os logs.
+actor UsageLedger {
+    private struct FileCursor: Codable { var offset: UInt64 }
+
+    private struct State: Codable {
+        var version = 1
+        var records: [String: UsageRecord] = [:]
+        var cursors: [String: FileCursor] = [:]
+    }
+
+    private var state = State()
+    private var dirty = false
+    private let storeURL: URL
+    private let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private let isoPlain = ISO8601DateFormatter()
+
+    init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ClaudeNotch", isDirectory: true)
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        storeURL = support.appendingPathComponent("ledger.json")
+        if let data = try? Data(contentsOf: storeURL),
+           let loaded = try? JSONDecoder().decode(State.self, from: data) {
+            state = loaded
+        }
+    }
+
+    /// Pastas onde o Claude Code grava as transcrições.
+    static var projectRoots: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var roots = [home.appendingPathComponent(".claude/projects"),
+                     home.appendingPathComponent(".config/claude/projects")]
+        if let custom = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] {
+            roots.append(URL(fileURLWithPath: custom).appendingPathComponent("projects"))
+        }
+        return roots.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Lê o que há de novo nos logs. Retorna true se algo mudou.
+    @discardableResult
+    func refresh() -> Bool {
+        var changed = false
+        var seen = Set<String>()
+        let fm = FileManager.default
+        for root in Self.projectRoots {
+            guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { continue }
+            for case let url as URL in walker where url.pathExtension == "jsonl" {
+                seen.insert(url.path)
+                if ingest(url) { changed = true }
+            }
+        }
+        // Esquece cursores de arquivos apagados (os registros ficam).
+        let before = state.cursors.count
+        state.cursors = state.cursors.filter { seen.contains($0.key) }
+        if state.cursors.count != before { dirty = true }
+        if dirty { save() }
+        return changed
+    }
+
+    private func ingest(_ url: URL) -> Bool {
+        let path = url.path
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(UInt64.init) else { return false }
+        var offset = state.cursors[path]?.offset ?? 0
+        if size < offset { offset = 0 } // arquivo reescrito
+        guard size > offset, let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        do { try handle.seek(toOffset: offset) } catch { return false }
+
+        // Projeto de reserva, caso a linha não tenha "cwd".
+        let fallbackProject = url.pathComponents.first { $0.hasPrefix("-") } ?? "?"
+        let marker = Array("\"output_tokens\"".utf8)
+        var pending = Data()
+        var consumed = offset
+        var changed = false
+
+        while let chunk = try? handle.read(upToCount: 8 << 20), !chunk.isEmpty {
+            pending.append(chunk)
+            var candidates: [Data] = []
+            // memchr/memmem: varrer GBs de log com iteração de Collection seria lento demais.
+            let used: Int = pending.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return 0 }
+                var start = 0
+                while start < raw.count {
+                    guard let nl = memchr(base + start, 0x0A, raw.count - start) else { break }
+                    let end = base.distance(to: UnsafeRawPointer(nl))
+                    let len = end - start
+                    if len > 0, memmem(base + start, len, marker, marker.count) != nil {
+                        candidates.append(Data(bytes: base + start, count: len))
+                    }
+                    start = end + 1
+                }
+                return start
+            }
+            for line in candidates {
+                if let (key, record) = parse(line, fallbackProject: fallbackProject) {
+                    // Uma mesma mensagem aparece em várias linhas (uma por bloco); fica a mais completa.
+                    if let existing = state.records[key], existing.output >= record.output { continue }
+                    state.records[key] = record
+                    changed = true
+                }
+            }
+            consumed += UInt64(used)
+            pending = used < pending.count ? pending.subdata(in: used..<pending.count) : Data()
+        }
+        state.cursors[path] = FileCursor(offset: consumed)
+        dirty = true
+        return changed
+    }
+
+    private func parse(_ line: Data, fallbackProject: String) -> (String, UsageRecord)? {
+        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              obj["type"] as? String == "assistant",
+              let message = obj["message"] as? [String: Any],
+              let usage = message["usage"] as? [String: Any] else { return nil }
+
+        func int(_ dict: [String: Any]?, _ key: String) -> Int { (dict?[key] as? NSNumber)?.intValue ?? 0 }
+
+        let model = message["model"] as? String ?? "unknown"
+        if model == "<synthetic>" { return nil }
+        let messageID = message["id"] as? String ?? obj["uuid"] as? String ?? UUID().uuidString
+        let key = messageID + ":" + (obj["requestId"] as? String ?? "")
+
+        let timestamp = obj["timestamp"] as? String ?? ""
+        let date = isoFractional.date(from: timestamp) ?? isoPlain.date(from: timestamp) ?? Date()
+
+        let creation = usage["cache_creation"] as? [String: Any]
+        var write5m = int(creation, "ephemeral_5m_input_tokens")
+        let write1h = int(creation, "ephemeral_1h_input_tokens")
+        if creation == nil { write5m = int(usage, "cache_creation_input_tokens") }
+
+        let record = UsageRecord(
+            date: date,
+            model: model,
+            project: obj["cwd"] as? String ?? fallbackProject,
+            input: int(usage, "input_tokens"),
+            output: int(usage, "output_tokens"),
+            cacheRead: int(usage, "cache_read_input_tokens"),
+            cacheWrite5m: write5m,
+            cacheWrite1h: write1h,
+            fast: usage["speed"] as? String == "fast"
+        )
+        return (key, record)
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        try? data.write(to: storeURL, options: .atomic)
+        dirty = false
+    }
+
+    /// Agrega os registros para a interface.
+    func snapshot(now: Date = Date()) -> UsageSnapshot {
+        let calendar = Calendar.current
+        let startOfToday = calendar.startOfDay(for: now)
+        func daysBack(_ n: Int) -> Date { calendar.date(byAdding: .day, value: -n, to: startOfToday) ?? startOfToday }
+        let weekStart = daysBack(6)
+        let monthStart = daysBack(29)
+        let chartStart = daysBack(13)
+        let fiveHoursAgo = now.addingTimeInterval(-5 * 3600)
+        let currentHour = calendar.component(.hour, from: now)
+
+        var today = PeriodStat(kind: .today, series: Array(repeating: 0, count: currentHour + 1))
+        var last5h = PeriodStat(kind: .last5h, series: Array(repeating: 0, count: 10)) // blocos de 30 min
+        var week = PeriodStat(kind: .week, series: Array(repeating: 0, count: 7))
+        var month = PeriodStat(kind: .month, series: Array(repeating: 0, count: 30))
+
+        var snap = UsageSnapshot()
+        var daily: [Date: (Double, Int)] = [:]
+        var models: [String: (Double, Int)] = [:]
+        var projects: [String: (Double, Int)] = [:]
+        var directories = Set<String>()
+
+        for record in state.records.values {
+            let cost = Pricing.cost(record)
+            let date = record.date
+            directories.insert(record.project)
+            snap.allTime.add(record, cost: cost)
+            if snap.lastActivity.map({ date > $0 }) ?? true { snap.lastActivity = date }
+
+            // Períodos anteriores, para o rodapé de variação.
+            if date >= daysBack(1), date < now.addingTimeInterval(-86_400) { today.previousCost += cost }
+            if date >= now.addingTimeInterval(-10 * 3600), date < fiveHoursAgo { last5h.previousCost += cost }
+            if date >= daysBack(13), date < weekStart { week.previousCost += cost }
+            if date >= daysBack(59), date < monthStart { month.previousCost += cost }
+
+            if date >= startOfToday {
+                today.totals.add(record, cost: cost)
+                today.series[min(calendar.component(.hour, from: date), currentHour)] += cost
+            }
+            if date >= fiveHoursAgo {
+                last5h.totals.add(record, cost: cost)
+                last5h.series[min(Int(date.timeIntervalSince(fiveHoursAgo) / 1800), 9)] += cost
+            }
+            guard date >= monthStart else { continue }
+            let dayIndex = calendar.dateComponents([.day], from: monthStart, to: calendar.startOfDay(for: date)).day ?? 0
+            month.totals.add(record, cost: cost)
+            month.series[min(max(dayIndex, 0), 29)] += cost
+            if date >= weekStart {
+                week.totals.add(record, cost: cost)
+                week.series[min(max(dayIndex - 23, 0), 6)] += cost
+            }
+
+            let modelName = Pricing.displayName(for: record.model)
+            models[modelName, default: (0, 0)].0 += cost
+            models[modelName, default: (0, 0)].1 += record.totalTokens
+
+            let project = Self.repositoryPath(for: record.project)
+            projects[project, default: (0, 0)].0 += cost
+            projects[project, default: (0, 0)].1 += record.totalTokens
+
+            if record.date >= chartStart {
+                let day = calendar.startOfDay(for: record.date)
+                daily[day, default: (0, 0)].0 += cost
+                daily[day, default: (0, 0)].1 += record.totalTokens
+            }
+        }
+
+        snap.periods = [today, last5h, week, month]
+        snap.daily = (0..<14).compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: offset, to: chartStart) else { return nil }
+            let value = daily[day] ?? (0, 0)
+            return DayCost(day: day, cost: value.0, tokens: value.1)
+        }
+        snap.models = models.map { Breakdown(id: $0.key, name: $0.key, cost: $0.value.0, tokens: $0.value.1) }
+            .sorted { $0.cost > $1.cost }
+        snap.projects = projects.map {
+            Breakdown(id: $0.key, name: URL(fileURLWithPath: $0.key).lastPathComponent, cost: $0.value.0, tokens: $0.value.1)
+        }.sorted { $0.cost > $1.cost }
+        snap.workingDirectories = directories.sorted()
+        return snap
+    }
+
+    /// "/repo/.claude/worktrees/abc" -> "/repo", para somar worktrees ao projeto de origem.
+    static func repositoryPath(for directory: String) -> String {
+        if let range = directory.range(of: "/.claude/worktrees/") {
+            return String(directory[..<range.lowerBound])
+        }
+        return directory
+    }
+}

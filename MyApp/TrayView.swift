@@ -1,0 +1,425 @@
+import Charts
+import SwiftUI
+
+enum TrayTab: String, CaseIterable, Identifiable {
+    case usage = "Uso"
+    case cleanup = "Limpeza"
+    var id: String { rawValue }
+}
+
+/// Conteúdo do popover da barra de menus.
+struct TrayView: View {
+    let store: NotchStore
+    @State private var tab: TrayTab = .usage
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Picker("Seção", selection: $tab) {
+                    ForEach(TrayTab.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+
+                Spacer()
+
+                Button {
+                    Task {
+                        await store.refreshUsage()
+                        await store.scanCleanup()
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .symbolEffect(.rotate, isActive: store.isRefreshingUsage || store.isScanning)
+                }
+                .buttonStyle(.borderless)
+                .help("Atualizar")
+                .accessibilityLabel("Atualizar")
+
+                Menu {
+                    Toggle("Abrir ao iniciar sessão", isOn: Bindable(store).launchAtLogin)
+                    Divider()
+                    Button("Sair") { NSApp.terminate(nil) }
+                        .keyboardShortcut("q")
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Mais opções")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            switch tab {
+            case .usage: UsageView(store: store)
+            case .cleanup: CleanupView(store: store)
+            }
+        }
+        .frame(width: 440, height: 600)
+        .environment(\.locale, Format.locale)
+    }
+}
+
+// MARK: - Uso
+
+struct UsageView: View {
+    let store: NotchStore
+
+    var body: some View {
+        let snap = store.snapshot
+        if !store.hasLoadedUsage {
+            ProgressView("Lendo os logs do Claude Code…")
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    GroupBox {
+                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 14) {
+                            ForEach(Array(stride(from: 0, to: snap.periods.count, by: 2)), id: \.self) { index in
+                                GridRow {
+                                    MetricView(period: snap.periods[index])
+                                    if index + 1 < snap.periods.count {
+                                        MetricView(period: snap.periods[index + 1])
+                                    }
+                                }
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox("Custo por dia") {
+                        DailyCostChart(days: snap.daily)
+                            .padding(.top, 4)
+                    }
+
+                    GroupBox("Modelos · 30 dias") {
+                        BreakdownList(items: snap.models, total: snap.periods.last?.totals.cost ?? 0)
+                    }
+
+                    GroupBox("Projetos · 30 dias") {
+                        BreakdownList(items: snap.projects, total: snap.periods.last?.totals.cost ?? 0)
+                    }
+
+                    Text("Desde o início: \(Format.cost(snap.allTime.cost)) em \(Format.tokens(snap.allTime.tokens)) tokens. Preço de API; no plano Pro/Max você não paga por token.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14)
+            }
+        }
+    }
+}
+
+struct MetricView: View {
+    let period: PeriodStat
+
+    /// Custo é métrica em que "menos é melhor": alta em vermelho, queda em verde.
+    private var change: (text: String, symbol: String, style: Color)? {
+        let current = period.totals.cost
+        if current < 0.005, period.previousCost < 0.005 { return nil }
+        guard let change = Format.change(current, from: period.previousCost) else {
+            return ("sem base de comparação", "minus", .secondary)
+        }
+        if change == 0 { return ("estável \(period.comparison)", "minus", .secondary) }
+        return ("\(abs(change))% \(period.comparison)",
+                change > 0 ? "arrow.up.right" : "arrow.down.right",
+                change > 0 ? .red : .green)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(period.label, systemImage: period.symbol)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Text(Format.cost(period.totals.cost))
+                .font(.title2.weight(.semibold))
+                .monospacedDigit()
+            Text("\(Format.tokens(period.totals.tokens)) tokens · \(Format.integer(period.totals.messages)) resp.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let change {
+                Label(change.text, systemImage: change.symbol)
+                    .font(.caption)
+                    .foregroundStyle(change.style)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Custo diário dos últimos 14 dias; passar o mouse destaca o dia e mostra o valor.
+struct DailyCostChart: View {
+    let days: [DayCost]
+    @State private var hoveredDay: Date?
+
+    private var hovered: DayCost? {
+        guard let hoveredDay else { return nil }
+        return days.first { Calendar.current.isDate($0.day, inSameDayAs: hoveredDay) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(hovered.map { "\(Format.weekdayDayMonth($0.day)): \(Format.cost($0.cost)) · \(Format.tokens($0.tokens)) tokens" }
+                 ?? "Últimos 14 dias")
+                .font(.caption)
+                .foregroundStyle(hovered == nil ? .secondary : .primary)
+                .monospacedDigit()
+
+            Chart(days) { day in
+                BarMark(
+                    x: .value("Dia", day.day, unit: .day),
+                    y: .value("Custo", day.cost)
+                )
+                .foregroundStyle(.tint)
+                .opacity(hovered == nil || hovered?.id == day.id ? 1 : 0.4)
+            }
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .day, count: 3)) { value in
+                    AxisValueLabel {
+                        if let date = value.as(Date.self) { Text(Format.dayMonth(date)) }
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let cost = value.as(Double.self) { Text(Format.cost(cost)) }
+                    }
+                }
+            }
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    Rectangle()
+                        .fill(.clear)
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                let originX = proxy.plotFrame.map { geometry[$0].minX } ?? 0
+                                hoveredDay = proxy.value(atX: location.x - originX, as: Date.self)
+                            case .ended:
+                                hoveredDay = nil
+                            }
+                        }
+                }
+            }
+            .frame(height: 130)
+            .accessibilityLabel("Gráfico de custo diário dos últimos 14 dias")
+        }
+    }
+}
+
+/// Lista com participação no total e barra de progresso nativa.
+struct BreakdownList: View {
+    let items: [Breakdown]
+    let total: Double
+
+    var body: some View {
+        let shown = Array(items.prefix(5))
+        let maxCost = shown.map(\.cost).max() ?? 0
+        VStack(alignment: .leading, spacing: 8) {
+            if shown.isEmpty {
+                Text("Sem uso no período")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(shown) { item in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(item.name)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        if total > 0 {
+                            Text("\(Int((item.cost / total * 100).rounded()))%")
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(Format.cost(item.cost))
+                            .frame(minWidth: 64, alignment: .trailing)
+                    }
+                    .monospacedDigit()
+                    ProgressView(value: item.cost, total: max(maxCost, 0.0001))
+                        .progressViewStyle(.linear)
+                        .controlSize(.small)
+                }
+                .help(item.id)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Limpeza
+
+/// O que está esperando confirmação no diálogo do sistema.
+enum PendingCleanup {
+    case category(CleanupKind)
+    case worktree(WorktreeInfo)
+    case all
+}
+
+struct CleanupView: View {
+    let store: NotchStore
+    @State private var pending: PendingCleanup?
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Pasta ~/.claude", value: Format.bytes(store.claudeFolderBytes))
+                Picker("Apagar arquivos com mais de", selection: Bindable(store).ageFilter) {
+                    ForEach(AgeFilter.allCases) { Text($0.longTitle).tag($0) }
+                }
+            } footer: {
+                Text(store.isScanning ? "Escaneando…" : "Dá para liberar \(Format.bytes(store.reclaimableBytes)) com esse filtro.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Arquivos do Claude Code") {
+                ForEach(CleanupKind.allCases) { kind in
+                    CleanupRow(
+                        title: kind.title,
+                        detail: kind.detail,
+                        symbol: kind.symbol,
+                        bytes: store.categories[kind]?.bytes ?? 0,
+                        isBusy: store.busyItems.contains(kind.rawValue),
+                        warning: nil
+                    ) { pending = .category(kind) }
+                }
+            }
+
+            Section("Worktrees") {
+                if store.worktrees.isEmpty {
+                    Text(store.isScanning ? "Procurando…" : "Nenhum worktree do Claude nos seus projetos.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(store.worktrees) { worktree in
+                    CleanupRow(
+                        title: "\(worktree.repository.lastPathComponent) / \(worktree.path.lastPathComponent)",
+                        detail: [worktree.branch, worktree.modified.map { "alterado \($0.formatted(.relative(presentation: .named)))" }]
+                            .compactMap { $0 }.joined(separator: " · "),
+                        symbol: "arrow.triangle.branch",
+                        bytes: worktree.bytes,
+                        isBusy: store.busyItems.contains(worktree.id),
+                        warning: worktree.isDirty ? "Alterações não commitadas" : nil
+                    ) { pending = .worktree(worktree) }
+                }
+            }
+
+            Section {
+                Button("Limpar tudo, menos sessões…", role: .destructive) { pending = .all }
+                    .disabled(store.isScanning || store.reclaimableBytes == 0)
+            } footer: {
+                Text(store.lastMessage ?? "O custo dos logs é guardado antes de apagar: o histórico não se perde.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog(dialogTitle, isPresented: isConfirming, titleVisibility: .visible, presenting: pending) { action in
+            Button("Apagar", role: .destructive) { perform(action) }
+            Button("Cancelar", role: .cancel) {}
+        } message: { action in
+            Text(dialogMessage(for: action))
+        }
+    }
+
+    private var isConfirming: Binding<Bool> {
+        Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })
+    }
+
+    private var dialogTitle: String {
+        switch pending {
+        case .category(let kind): "Apagar \(kind.title.lowercased())?"
+        case .worktree(let worktree): "Remover o worktree \(worktree.path.lastPathComponent)?"
+        case .all: "Limpar tudo, menos sessões?"
+        case nil: ""
+        }
+    }
+
+    private func dialogMessage(for action: PendingCleanup) -> String {
+        switch action {
+        case .category(let kind):
+            "\(Format.bytes(store.categories[kind]?.bytes ?? 0)) serão apagados de vez, sem passar pelo Lixo."
+        case .worktree(let worktree):
+            worktree.isDirty
+                ? "Ele tem alterações não commitadas, que serão perdidas. \(Format.bytes(worktree.bytes)) serão liberados."
+                : "\(Format.bytes(worktree.bytes)) serão liberados. O branch continua no repositório."
+        case .all:
+            "Apaga subagents, resultados de ferramentas, checkpoints e caches, sem passar pelo Lixo. As sessões ficam."
+        }
+    }
+
+    private func perform(_ action: PendingCleanup) {
+        Task {
+            switch action {
+            case .category(let kind): await store.clean(kind)
+            case .worktree(let worktree): await store.remove(worktree)
+            case .all: await store.cleanSafe()
+            }
+        }
+    }
+}
+
+struct CleanupRow: View {
+    let title: String
+    let detail: String
+    let symbol: String
+    let bytes: Int64
+    let isBusy: Bool
+    let warning: String?
+    let onClean: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let warning {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            } icon: {
+                Image(systemName: symbol)
+            }
+            Spacer()
+            Text(Format.bytes(bytes))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            if isBusy {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Limpar", action: onClean)
+                    .controlSize(.small)
+                    .disabled(bytes == 0)
+            }
+        }
+    }
+}
+
+extension AgeFilter {
+    var longTitle: String {
+        switch self {
+        case .hour: "1 hora"
+        case .day: "1 dia"
+        case .week: "7 dias"
+        case .month: "30 dias"
+        }
+    }
+}
