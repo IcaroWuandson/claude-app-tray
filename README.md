@@ -61,6 +61,10 @@ O Claude Code guarda muita coisa em `~/.claude`. Na prática, o que mais ocupa s
 | Caches e snapshots | `cache`, `paste-cache`, `shell-snapshots`, `debug`, `~/Library/Caches/claude-cli-nodejs` | Nenhum. |
 | Worktrees | `<repo>/.claude/worktrees/*` | Removidos com `git worktree remove --force` e `git worktree prune`. O branch continua no repositório. |
 
+### Limpeza automática
+
+Em **Ajustes → Limpeza automática** dá para ligar uma limpeza **diária ou semanal** de arquivos com mais de **7 ou 30 dias**. Por padrão ela apaga transcrições de subagents, resultados de ferramentas e caches; histórico de sessões e checkpoints só entram se forem marcados. **Worktrees nunca são removidos automaticamente.** Antes de apagar, o app contabiliza os logs no histórico de custo, e o macOS avisa quanto foi liberado. A aba Limpeza mostra quando foi a última execução.
+
 Regras de segurança:
 
 - Só entram arquivos mais antigos que o filtro escolhido (1 hora, 1 dia, 7 dias ou 30 dias). **Nada modificado na última hora é tocado**, para não atrapalhar sessões abertas.

@@ -421,8 +421,13 @@ struct CleanupView: View {
                     ForEach(AgeFilter.allCases) { Text($0.longTitle).tag($0) }
                 }
             } footer: {
-                Text(store.isScanning ? "Escaneando…" : "Dá para liberar \(Format.bytes(store.reclaimableBytes)) com esse filtro.")
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.isScanning ? "Escaneando…" : "Dá para liberar \(Format.bytes(store.reclaimableBytes)) com esse filtro.")
+                    if store.autoCleanEnabled {
+                        Label(store.autoCleanStatus, systemImage: "sparkles")
+                    }
+                }
+                .foregroundStyle(.secondary)
             }
 
             Section("Arquivos do Claude Code") {

@@ -362,3 +362,40 @@ struct BreakdownDetailTests {
         #expect(decoded.output == 2)
     }
 }
+
+// MARK: - Limpeza automática
+
+struct AutoCleanupTests {
+    let now = fixedNow
+
+    @Test func nuncaRodouEstaNaHora() {
+        #expect(AutoCleanup.isDue(lastRun: nil, frequency: .weekly, now: now))
+    }
+
+    @Test func respeitaOIntervalo() {
+        let sixDaysAgo = now.addingTimeInterval(-6 * 86_400)
+        let eightDaysAgo = now.addingTimeInterval(-8 * 86_400)
+        #expect(!AutoCleanup.isDue(lastRun: sixDaysAgo, frequency: .weekly, now: now))
+        #expect(AutoCleanup.isDue(lastRun: eightDaysAgo, frequency: .weekly, now: now))
+        #expect(AutoCleanup.isDue(lastRun: now.addingTimeInterval(-86_400), frequency: .daily, now: now))
+        #expect(!AutoCleanup.isDue(lastRun: now.addingTimeInterval(-3600), frequency: .daily, now: now))
+    }
+
+    @Test func padraoNaoTocaEmSessoesNemCheckpoints() {
+        let plan = AutoCleanup.plan(kinds: AutoCleanup.defaultKinds, age: .week)
+        #expect(plan.kinds == [.subagents, .toolResults, .caches])
+        #expect(!plan.kinds.contains(.sessions))
+        #expect(!plan.kinds.contains(.fileHistory))
+    }
+
+    @Test func sessoesSoEntramSeMarcadas() {
+        #expect(AutoCleanup.plan(kinds: [.sessions], age: .month).kinds == [.sessions])
+        #expect(AutoCleanup.plan(kinds: [], age: .month).kinds.isEmpty)
+    }
+
+    @Test func idadesCurtasViram7Dias() {
+        #expect(AutoCleanup.plan(kinds: [], age: .hour).age == .week)
+        #expect(AutoCleanup.plan(kinds: [], age: .day).age == .week)
+        #expect(AutoCleanup.plan(kinds: [], age: .month).age == .month)
+    }
+}

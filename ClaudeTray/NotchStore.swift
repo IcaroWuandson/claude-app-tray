@@ -44,6 +44,43 @@ final class NotchStore {
         didSet { goalDidChange(monthlyGoal, key: DefaultsKey.monthlyGoal) }
     }
 
+    // MARK: Limpeza automática
+
+    var autoCleanEnabled: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.autoCleanEnabled) {
+        didSet {
+            UserDefaults.standard.set(autoCleanEnabled, forKey: DefaultsKey.autoCleanEnabled)
+            if autoCleanEnabled { requestNotificationPermission() }
+        }
+    }
+
+    var autoCleanFrequency: AutoCleanupFrequency =
+        AutoCleanupFrequency(rawValue: UserDefaults.standard.string(forKey: DefaultsKey.autoCleanFrequency) ?? "") ?? .weekly {
+        didSet { UserDefaults.standard.set(autoCleanFrequency.rawValue, forKey: DefaultsKey.autoCleanFrequency) }
+    }
+
+    var autoCleanAge: AgeFilter =
+        AgeFilter(rawValue: UserDefaults.standard.object(forKey: DefaultsKey.autoCleanAge) as? Int ?? -1) ?? AutoCleanup.defaultAge {
+        didSet { UserDefaults.standard.set(autoCleanAge.rawValue, forKey: DefaultsKey.autoCleanAge) }
+    }
+
+    var autoCleanKinds: Set<CleanupKind> = UserDefaults.standard.stringArray(forKey: DefaultsKey.autoCleanKinds)
+        .map { Set($0.compactMap(CleanupKind.init(rawValue:))) } ?? AutoCleanup.defaultKinds {
+        didSet { UserDefaults.standard.set(autoCleanKinds.map(\.rawValue).sorted(), forKey: DefaultsKey.autoCleanKinds) }
+    }
+
+    var lastAutoClean: Date? = UserDefaults.standard.object(forKey: DefaultsKey.lastAutoClean) as? Date {
+        didSet { UserDefaults.standard.set(lastAutoClean, forKey: DefaultsKey.lastAutoClean) }
+    }
+
+    private(set) var isAutoCleaning = false
+
+    /// "Automática: semanal · última há 3 dias".
+    var autoCleanStatus: String {
+        guard autoCleanEnabled else { return "Limpeza automática desligada." }
+        let last = lastAutoClean.map { "última \($0.formatted(.relative(presentation: .named).locale(Format.locale)))" } ?? "ainda não rodou"
+        return "Automática: \(autoCleanFrequency.title.lowercased()) · \(last)"
+    }
+
     var hasGoals: Bool { dailyGoal > 0 || monthlyGoal > 0 }
     var dailyLevel: BudgetLevel { Budget.level(spent: snapshot.today.cost, goal: dailyGoal) }
     var monthlyLevel: BudgetLevel { Budget.level(spent: snapshot.monthToDate, goal: monthlyGoal) }
@@ -66,6 +103,7 @@ final class NotchStore {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 await self?.refreshUsage()
+                await self?.runAutoCleanupIfDue()
             }
         }
     }
@@ -84,6 +122,29 @@ final class NotchStore {
         hasLoadedUsage = true
         checkBudgets()
         isRefreshingUsage = false
+    }
+
+    /// Roda a limpeza automática se estiver ligada e o intervalo já tiver passado.
+    func runAutoCleanupIfDue(now: Date = .now) async {
+        guard autoCleanEnabled, !isAutoCleaning,
+              AutoCleanup.isDue(lastRun: lastAutoClean, frequency: autoCleanFrequency, now: now) else { return }
+        isAutoCleaning = true
+        defer { isAutoCleaning = false }
+
+        let plan = AutoCleanup.plan(kinds: autoCleanKinds, age: autoCleanAge)
+        let cutoff = plan.age.cutoff(from: now)
+        // Contabiliza o custo dos logs antes de apagá-los, como na limpeza manual.
+        await ledger.refresh()
+        let freed = await Task.detached(priority: .utility) {
+            plan.kinds.reduce(Int64(0)) { $0 + CleanupScanner.delete(CleanupScanner.scan($1, olderThan: cutoff)) }
+        }.value
+        lastAutoClean = now
+        if freed > 0 {
+            lastMessage = "Limpeza automática: \(Format.bytes(freed)) liberados"
+            Notifier.post(id: "autoclean-\(Int(now.timeIntervalSince1970))", title: "Limpeza automática",
+                          body: "\(Format.bytes(freed)) liberados em ~/.claude.")
+        }
+        await scanCleanup()
     }
 
     func detail(for item: Breakdown, period: PeriodStat.Kind) async -> BreakdownDetail {
@@ -157,13 +218,22 @@ private enum DefaultsKey {
     static let dailyGoal = "dailyGoal"
     static let monthlyGoal = "monthlyGoal"
     static let sentAlerts = "sentBudgetAlerts"
+    static let autoCleanEnabled = "autoCleanEnabled"
+    static let autoCleanFrequency = "autoCleanFrequency"
+    static let autoCleanAge = "autoCleanAge"
+    static let autoCleanKinds = "autoCleanKinds"
+    static let lastAutoClean = "lastAutoClean"
 }
 
 extension NotchStore {
     fileprivate func goalDidChange(_ value: Double, key: String) {
         UserDefaults.standard.set(max(value, 0), forKey: key)
         // Pede permissão de notificação só quando a pessoa passa a usar metas.
-        if value > 0 { Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) } }
+        if value > 0 { requestNotificationPermission() }
+    }
+
+    fileprivate func requestNotificationPermission() {
+        Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
     }
 
     /// Notifica ao chegar em 80% e em 100% de cada meta, uma vez por período e nível.
