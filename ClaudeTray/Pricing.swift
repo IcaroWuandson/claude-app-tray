@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Preço por milhão de tokens (USD) de cada modelo, na tabela da API da Anthropic.
 /// Cache write 5m = 1,25× input, cache write 1h = 2× input. Cache read tem valor próprio por modelo.
@@ -33,7 +34,18 @@ nonisolated enum Pricing {
 
     /// Encontra o preço de um modelo. IDs desconhecidos (versões novas, sufixos de data)
     /// caem no modelo mais recente da mesma família.
+    /// O snapshot consulta o preço e o nome de cada um dos ~37 mil registros a cada 30 s, mas
+    /// só existem uns 20 modelos. Guardar o resultado evita milhões de strings temporárias.
+    private static let cache = Mutex<(prices: [String: ModelPrice?], names: [String: String])>(([:], [:]))
+
     static func price(for model: String) -> ModelPrice? {
+        if let cached = cache.withLock({ $0.prices[model] }) { return cached }
+        let price = lookUpPrice(for: model)
+        cache.withLock { $0.prices[model] = .some(price) }
+        return price
+    }
+
+    private static func lookUpPrice(for model: String) -> ModelPrice? {
         let id = model.lowercased()
         if let exact = table[id] { return exact }
         // Remove sufixos como "[1m]" ou "-20260401" (mas não versões como "-6").
@@ -65,6 +77,13 @@ nonisolated enum Pricing {
     }
 
     static func displayName(for model: String) -> String {
+        if let cached = cache.withLock({ $0.names[model] }) { return cached }
+        let name = makeDisplayName(for: model)
+        cache.withLock { $0.names[model] = name }
+        return name
+    }
+
+    private static func makeDisplayName(for model: String) -> String {
         var id = model.lowercased()
         if let bracket = id.firstIndex(of: "[") { id = String(id[..<bracket]) }
         guard id.hasPrefix("claude-") else { return model }

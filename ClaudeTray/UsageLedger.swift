@@ -279,8 +279,11 @@ actor UsageLedger {
         for root in Self.usageRoots {
             guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { continue }
             for case let url as URL in walker where url.pathExtension == "jsonl" {
-                seen.insert(url.path)
-                if ingest(url) { changed = true }
+                // Libera na hora os objetos temporários do FileManager e da leitura.
+                autoreleasepool {
+                    seen.insert(url.path)
+                    if ingest(url) { changed = true }
+                }
             }
         }
         // Esquece cursores de arquivos apagados (os registros ficam).
