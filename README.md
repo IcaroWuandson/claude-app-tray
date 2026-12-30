@@ -2,9 +2,33 @@
 
 <img src="docs/icon.png" alt="Ícone do Claude Tray: um medidor em arco com a estrela do Claude" width="128" align="right">
 
+![macOS 27.3+](https://img.shields.io/badge/macOS-27.3%2B-black?logo=apple)
+![Swift](https://img.shields.io/badge/Swift-SwiftUI-F05138?logo=swift&logoColor=white)
+![Testes](https://img.shields.io/badge/testes-Swift%20Testing-blue)
+![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-green)
+
 App de **barra de menus para macOS** que mostra quanto o **Claude Code** está custando e limpa os arquivos que ele acumula no disco.
 
 O ícone ✦ fica na barra de menus com o custo de hoje ao lado. Um clique abre um popover nativo com duas abas: **Uso** e **Limpeza**.
+
+> **In English:** Claude Tray is a native macOS menu bar app that tracks how much Claude Code costs you (at API prices): today, per 5-hour plan block, per model, per project and per session, with spending goals and alerts. It also frees disk space by cleaning the transcripts, caches and worktrees Claude Code piles up in `~/.claude`, manually or on a schedule. Everything runs locally: it only reads Claude Code's own log files. Built with SwiftUI, Swift Charts and Swift Testing. The UI is in Brazilian Portuguese.
+
+| Uso | Detalhe de um projeto | Limpeza |
+|---|---|---|
+| <img src="docs/uso.png" alt="Aba Uso: metas, custo de hoje, bloco de 5 h, 7 e 30 dias e gráfico diário" width="280"> | <img src="docs/detalhe.png" alt="Detalhe de um projeto: gráfico, modelos e sessões mais caras" width="280"> | <img src="docs/limpeza.png" alt="Aba Limpeza: espaço ocupado por categoria com botões para limpar" width="280"> |
+
+<sub>Imagens geradas com dados fictícios (`ClaudeTray/PreviewData.swift`).</sub>
+
+## Recursos
+
+- **Custo em tempo real** do Claude Code, ao lado do ícone na barra de menus, a preço de API.
+- **Bloco de 5 h** do plano Pro/Max: quando renova, quanto já gastou e o ritmo por hora.
+- **Hoje, 7 e 30 dias**, com comparação ao período anterior e gráfico diário.
+- **Por modelo e por projeto**, com detalhe de cada um e as **sessões mais caras** (com o comando para retomá-las).
+- **Metas diária e mensal**, com cor na barra de menus, projeção do mês e notificações.
+- **Limpeza** de transcrições, caches, checkpoints e worktrees, manual ou **automática**.
+- **Conversas do assistente do Xcode** também entram na conta.
+- **100% local**: nada sai do seu Mac. O app só lê os logs que o Claude Code já grava.
 
 > Os valores são calculados a **preço de API**. No plano Pro/Max você não paga por token: o número serve para ver quanto do plano está sendo consumido.
 
@@ -96,12 +120,25 @@ O macOS decide a posição do ícone na barra de menus. Para mudar, segure ⌘ e
 | `ClaudeTray/ClaudeTrayApp.swift` | Ponto de entrada; o app não tem janela nem ícone no Dock (`LSUIElement`). |
 | `ClaudeTray/TrayController.swift` | `NSStatusItem` + `NSPopover`; mantém o custo de hoje ao lado do ícone. |
 | `ClaudeTray/TrayView.swift` | Interface do popover em SwiftUI, só com componentes do sistema. |
-| `ClaudeTray/NotchStore.swift` | Estado observável, atualização periódica e formatação em pt-BR. |
+| `ClaudeTray/BreakdownDetailView.swift` | Detalhe de um projeto ou modelo, com as sessões mais caras. |
+| `ClaudeTray/SettingsView.swift` | Janela de Ajustes: metas e limpeza automática. |
+| `ClaudeTray/NotchStore.swift` | Estado observável, atualização periódica, metas, alertas e formatação em pt-BR. |
 | `ClaudeTray/UsageLedger.swift` | Leitura incremental dos `.jsonl`, deduplicação por mensagem, agregação e agrupamento de projetos. |
+| `ClaudeTray/UsageBlocks.swift` | Cálculo do bloco de 5 h do plano. |
+| `ClaudeTray/Budget.swift` | Níveis de meta, projeção do mês e chaves dos avisos. |
+| `ClaudeTray/AutoCleanup.swift` | Regras da limpeza automática. |
 | `ClaudeTray/CleanupScanner.swift` | Varredura, exclusão e remoção de worktrees. |
 | `ClaudeTray/Pricing.swift` | Preços por modelo e cálculo de custo. |
+| `ClaudeTray/PreviewData.swift` | Dados fictícios para os previews e as imagens deste README (só em Debug). |
 | `ClaudeTray/AppIcon.icon` | Ícone no formato do Icon Composer (Liquid Glass). |
+| `ClaudeTrayTests/` | Testes com Swift Testing: preços, agrupamento, períodos, bloco, metas, detalhe e migração do ledger. |
+
+Para rodar os testes: `xcodebuild test -scheme ClaudeTray -destination 'platform=macOS'`, ou ⌘U no Xcode.
 
 O App Sandbox está **desligado**: o app precisa ler `~/.claude` e as pastas dos seus repositórios.
 
 > A pasta de dados se chama `ClaudeNotch` porque o app começou como um painel no notch e depois virou app de barra de menus.
+
+## Licença
+
+[MIT](LICENSE). Claude Tray é um projeto independente, sem vínculo com a Anthropic.
