@@ -330,11 +330,37 @@ actor UsageLedger {
         }
         snap.models = models.map { Breakdown(id: $0.key, name: $0.key, cost: $0.value.0, tokens: $0.value.1) }
             .sorted { $0.cost > $1.cost }
-        snap.projects = projects.map {
+        snap.projects = Self.mergingNestedProjects(projects).map {
             Breakdown(id: $0.key, name: URL(fileURLWithPath: $0.key).lastPathComponent, cost: $0.value.0, tokens: $0.value.1)
         }.sorted { $0.cost > $1.cost }
         snap.workingDirectories = directories.sorted()
         return snap
+    }
+
+    /// Soma subpastas ao projeto pai quando o pai também aparece como projeto
+    /// (ex.: "/app/backend" e "/app/frontend" entram em "/app").
+    static func mergingNestedProjects(_ projects: [String: (Double, Int)]) -> [String: (Double, Int)] {
+        let paths = Set(projects.keys)
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        // A home e as pastas logo abaixo dela (~/Projetos, ~/Desktop...) são contêineres,
+        // não projetos: uma sessão aberta ali não deve absorver tudo o que está dentro.
+        func canAbsorb(_ candidate: String) -> Bool {
+            guard candidate.hasPrefix(home + "/") else { return false }
+            return candidate.dropFirst(home.count + 1).contains("/")
+        }
+        var merged: [String: (Double, Int)] = [:]
+        for (path, value) in projects {
+            // Ancestral mais alto que também é um projeto; senão, o próprio caminho.
+            var root = path
+            var current = URL(fileURLWithPath: path).deletingLastPathComponent().path
+            while current != "/" && !current.isEmpty {
+                if paths.contains(current) && canAbsorb(current) { root = current }
+                current = URL(fileURLWithPath: current).deletingLastPathComponent().path
+            }
+            merged[root, default: (0, 0)].0 += value.0
+            merged[root, default: (0, 0)].1 += value.1
+        }
+        return merged
     }
 
     /// "/repo/.claude/worktrees/abc" -> "/repo", para somar worktrees ao projeto de origem.
