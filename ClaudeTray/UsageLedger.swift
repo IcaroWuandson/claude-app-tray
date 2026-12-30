@@ -162,6 +162,7 @@ actor UsageLedger {
     /// Pasta de cada registro -> (pasta raiz depois de worktree/subpasta, identidade do grupo).
     /// Recalculado a cada snapshot e usado pelo detalhe.
     private var projectGroups: [String: (root: String, group: String)] = [:]
+    private var projectGroupsRecordCount = -1
     /// Resolve a identidade de um projeto (pasta real ou remote git). Injetável nos testes.
     private let identityResolver: @Sendable (String) -> String
     private let storeURL: URL
@@ -208,7 +209,30 @@ actor UsageLedger {
         if let custom = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] {
             roots.append(URL(fileURLWithPath: custom).appendingPathComponent("projects"))
         }
-        return roots.filter { FileManager.default.fileExists(atPath: $0.path) }
+        // A pasta do Xcode fica de fora mesmo se vier em CLAUDE_CONFIG_DIR (ex.: app aberto pelo
+        // assistente do Xcode): estas raízes também são usadas pela limpeza.
+        let xcode = xcodeAssistantRoot.standardizedFileURL.path
+        return roots.filter {
+            FileManager.default.fileExists(atPath: $0.path) && $0.standardizedFileURL.path != xcode
+        }
+    }
+
+    /// Onde o assistente de código do Xcode guarda as conversas com o Claude. Entra só no
+    /// cálculo de custo: a limpeza não mexe aqui, para não apagar o histórico do Xcode.
+    static var xcodeAssistantRoot: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Developer/Xcode/CodingAssistant/ClaudeAgentConfig/projects")
+    }
+
+    /// Pastas lidas para o custo: as do Claude Code mais a do Xcode, sem repetir.
+    static var usageRoots: [URL] {
+        var roots = projectRoots
+        let xcode = xcodeAssistantRoot.standardizedFileURL
+        if FileManager.default.fileExists(atPath: xcode.path),
+           !roots.contains(where: { $0.standardizedFileURL.path == xcode.path }) {
+            roots.append(xcode)
+        }
+        return roots
     }
 
     /// Lê o que há de novo nos logs. Retorna true se algo mudou.
@@ -217,7 +241,7 @@ actor UsageLedger {
         var changed = false
         var seen = Set<String>()
         let fm = FileManager.default
-        for root in Self.projectRoots {
+        for root in Self.usageRoots {
             guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { continue }
             for case let url as URL in walker where url.pathExtension == "jsonl" {
                 seen.insert(url.path)
@@ -421,15 +445,56 @@ actor UsageLedger {
     /// Agrupa as pastas de todos os registros: worktree -> repositório, subpasta -> projeto pai
     /// e, por fim, symlinks e clones do mesmo repositório numa só identidade.
     private func refreshProjectGroups() {
-        let directories = Set(state.records.values.map(\.project))
-        guard directories.count != projectGroups.count || !directories.allSatisfy({ projectGroups[$0] != nil }) else { return }
-        let repositories = Set(directories.map(Self.repositoryPath(for:)))
+        // Só recalcula quando entram registros novos.
+        guard state.records.count != projectGroupsRecordCount else { return }
+        projectGroupsRecordCount = state.records.count
+
+        var directories = Set<String>()
+        var sessionDirectories: [String: Set<String>] = [:]
+        for record in state.records.values {
+            directories.insert(record.project)
+            if let session = record.session { sessionDirectories[session, default: []].insert(record.project) }
+        }
+        let aliases = Self.untitledAliases(sessionDirectories: sessionDirectories)
+        func resolved(_ directory: String) -> String {
+            let path = Self.repositoryPath(for: directory)
+            guard let untitled = Self.untitledProjectRoot(of: path), let target = aliases[untitled] else { return path }
+            return target
+        }
+        let repositories = Set(directories.map(resolved))
         var groups: [String: (root: String, group: String)] = [:]
         for directory in directories {
-            let root = Self.nestedRoot(of: Self.repositoryPath(for: directory), among: repositories)
+            let root = Self.nestedRoot(of: resolved(directory), among: repositories)
             groups[directory] = (root, projectIdentity(for: root))
         }
         projectGroups = groups
+    }
+
+    /// "~/Library/Developer/Xcode/UntitledProjects/Untitled Project 2/MyApp" -> ".../Untitled Project 2".
+    /// O Xcode cria essas pastas para projetos ainda sem nome e as remove ao salvar o projeto em outro lugar.
+    static func untitledProjectRoot(of path: String) -> String? {
+        let marker = "/Library/Developer/Xcode/UntitledProjects/"
+        guard let range = path.range(of: marker) else { return nil }
+        let name = path[range.upperBound...].split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+        return name.isEmpty ? nil : String(path[..<range.upperBound]) + name
+    }
+
+    /// Projetos "Untitled" do Xcode que viraram um projeto de verdade: quando uma mesma sessão
+    /// rodou dentro da pasta Untitled e depois numa pasta real, a Untitled passa a contar nela.
+    static func untitledAliases(sessionDirectories: [String: Set<String>]) -> [String: String] {
+        var votes: [String: [String: Int]] = [:]
+        for directories in sessionDirectories.values {
+            let untitled = Set(directories.compactMap(untitledProjectRoot(of:)))
+            let real = directories.filter { untitledProjectRoot(of: $0) == nil }.map(repositoryPath(for:))
+            guard !untitled.isEmpty else { continue }
+            for root in untitled {
+                for path in real { votes[root, default: [:]][path, default: 0] += 1 }
+            }
+        }
+        // Mais de uma pasta real: fica a que apareceu em mais sessões (empate: a de nome menor, estável).
+        return votes.compactMapValues { candidates in
+            candidates.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key
+        }
     }
 
     /// Detalhe de uma linha (projeto ou modelo) no período escolhido.

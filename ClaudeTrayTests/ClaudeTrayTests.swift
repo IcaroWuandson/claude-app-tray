@@ -399,3 +399,42 @@ struct AutoCleanupTests {
         #expect(AutoCleanup.plan(kinds: [], age: .month).age == .month)
     }
 }
+
+// MARK: - Projetos "Untitled" do Xcode
+
+struct UntitledProjectTests {
+    let untitled = home + "/Library/Developer/Xcode/UntitledProjects/Untitled Project 2"
+    let real = home + "/Projetos/meu-app"
+
+    @Test func raizDoUntitled() {
+        #expect(UsageLedger.untitledProjectRoot(of: untitled + "/MyApp/Assets") == untitled)
+        #expect(UsageLedger.untitledProjectRoot(of: untitled) == untitled)
+        #expect(UsageLedger.untitledProjectRoot(of: real) == nil)
+    }
+
+    @Test func sessaoQueMudouDePastaLigaOsDois() {
+        let aliases = UsageLedger.untitledAliases(sessionDirectories: [
+            "s1": [untitled, untitled + "/MyApp", real],
+            "s2": [home + "/Library/Developer/Xcode/UntitledProjects/Untitled Project"],  // nunca saiu do Untitled
+        ])
+        #expect(aliases == [untitled: real])
+    }
+
+    @Test func untitledEntraNoProjetoReal() async {
+        let ledger = UsageLedger(storeURL: URL(fileURLWithPath: "/dev/null"), records: [
+            record(date(daysAgo: 0, hour: 9), project: untitled, session: "s1"),
+            record(date(daysAgo: 0, hour: 10), project: untitled + "/MyApp", session: "s1"),
+            record(date(daysAgo: 0, hour: 11), project: real, session: "s1"),
+            record(date(daysAgo: 0, hour: 12), project: real, session: "s2"),
+            record(date(daysAgo: 0, hour: 12), project: untitled + "/MyApp"),  // sem sessão: segue a pasta
+        ], identityResolver: { "path:" + $0 })
+        let snap = await ledger.snapshot(now: fixedNow)
+        #expect(snap.breakdowns[.today]?.projects.map(\.name) == ["meu-app"])
+        #expect(snap.breakdowns[.today]?.projects.first?.cost == 15)
+    }
+
+    @Test func limpezaNuncaUsaAPastaDoXcode() {
+        let xcode = UsageLedger.xcodeAssistantRoot.standardizedFileURL.path
+        #expect(!UsageLedger.projectRoots.contains { $0.standardizedFileURL.path == xcode })
+    }
+}

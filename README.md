@@ -25,6 +25,7 @@ O projeto de cada resposta é a pasta onde a sessão foi aberta. Para não espal
 - **Worktrees** (`<repo>/.claude/worktrees/*`) somam no repositório de origem.
 - **Subpastas** somam no projeto pai quando o pai também tem sessões. Exemplo: `app/backend` e `app/frontend` entram em `app`. A home e as pastas logo abaixo dela (`~/Projetos`, `~/Desktop`) nunca absorvem outros projetos.
 - **Symlinks** contam como a pasta real, com o nome dela. Exemplo: `~/Projetos/atalho → projeto` aparece como `projeto`.
+- **Projetos "Untitled" do Xcode** (`~/Library/Developer/Xcode/UntitledProjects/*`) somam no projeto real quando uma sessão que começou neles continuou numa pasta de verdade (o projeto foi salvo com outro nome).
 - **Clones do mesmo repositório** (pastas que são raiz de um repo git com o mesmo `origin`) viram uma linha só.
 
 ### Metas
@@ -41,7 +42,7 @@ O limite do plano Pro/Max é contado em blocos de 5 h. Um bloco começa na **hor
 
 ### De onde vêm os números
 
-O app lê as transcrições em `~/.claude/projects/**/*.jsonl` (também `~/.config/claude/projects` e `$CLAUDE_CONFIG_DIR`). Cada resposta do modelo traz o `usage` da API: tokens de entrada, saída, escrita de cache (5 min e 1 h) e leitura de cache.
+O app lê as transcrições em `~/.claude/projects/**/*.jsonl` (também `~/.config/claude/projects` e `$CLAUDE_CONFIG_DIR`) e as conversas do assistente de código do Xcode, em `~/Library/Developer/Xcode/CodingAssistant/ClaudeAgentConfig/projects`. A limpeza nunca mexe na pasta do Xcode. Cada resposta do modelo traz o `usage` da API: tokens de entrada, saída, escrita de cache (5 min e 1 h) e leitura de cache.
 
 - O app guarda o ID da sessão de cada resposta. Na primeira abertura depois dessa mudança, ele relê os logs que ainda existem para preencher as sessões antigas; respostas de logs já apagados aparecem no detalhe como "sessões antigas".
 - A leitura é **incremental**: na primeira vez lê tudo (cerca de 12 s para 4,5 GB de logs); depois, só o que foi acrescentado, a cada 30 s.
