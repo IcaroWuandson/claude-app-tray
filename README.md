@@ -22,7 +22,7 @@ O app lê as transcrições em `~/.claude/projects/**/*.jsonl` (também `~/.conf
 
 - A leitura é **incremental**: na primeira vez lê tudo (cerca de 12 s para 4,5 GB de logs); depois, só o que foi acrescentado, a cada 30 s.
 - O resumo fica em `~/Library/Application Support/ClaudeNotch/ledger.json`. Por isso **o histórico de custo sobrevive à limpeza**: o app contabiliza os logs antes de apagá-los.
-- A tabela de preços está em [`MyApp/Pricing.swift`](MyApp/Pricing.swift). Modelos que ainda não estão nela usam o preço do mais recente da mesma família.
+- A tabela de preços está em [`ClaudeTray/Pricing.swift`](ClaudeTray/Pricing.swift). Modelos que ainda não estão nela usam o preço do mais recente da mesma família.
 
 ## Limpeza
 
@@ -49,8 +49,8 @@ Regras de segurança:
 Requer **macOS 27.3 ou posterior** e um Mac com **Apple Silicon**.
 
 ```bash
-xcodebuild -scheme MyApp -configuration Release -derivedDataPath /tmp/claudetray-build build
-ditto /tmp/claudetray-build/Build/Products/Release/MyApp.app ~/Applications/"Claude Tray.app"
+xcodebuild -scheme ClaudeTray -configuration Release -derivedDataPath /tmp/claudetray-build build
+ditto /tmp/claudetray-build/Build/Products/Release/ClaudeTray.app ~/Applications/"Claude Tray.app"
 open ~/Applications/"Claude Tray.app"
 ```
 
@@ -64,15 +64,15 @@ O macOS decide a posição do ícone na barra de menus. Para mudar, segure ⌘ e
 
 | Arquivo | Papel |
 |---|---|
-| `MyApp/MyApp.swift` | Ponto de entrada; o app não tem janela nem ícone no Dock (`LSUIElement`). |
-| `MyApp/TrayController.swift` | `NSStatusItem` + `NSPopover`; mantém o custo de hoje ao lado do ícone. |
-| `MyApp/TrayView.swift` | Interface do popover em SwiftUI, só com componentes do sistema. |
-| `MyApp/NotchStore.swift` | Estado observável, atualização periódica e formatação em pt-BR. |
-| `MyApp/UsageLedger.swift` | Leitura incremental dos `.jsonl`, deduplicação por mensagem e agregação. |
-| `MyApp/CleanupScanner.swift` | Varredura, exclusão e remoção de worktrees. |
-| `MyApp/Pricing.swift` | Preços por modelo e cálculo de custo. |
-| `MyApp/AppIcon.icon` | Ícone no formato do Icon Composer (Liquid Glass). |
+| `ClaudeTray/ClaudeTrayApp.swift` | Ponto de entrada; o app não tem janela nem ícone no Dock (`LSUIElement`). |
+| `ClaudeTray/TrayController.swift` | `NSStatusItem` + `NSPopover`; mantém o custo de hoje ao lado do ícone. |
+| `ClaudeTray/TrayView.swift` | Interface do popover em SwiftUI, só com componentes do sistema. |
+| `ClaudeTray/NotchStore.swift` | Estado observável, atualização periódica e formatação em pt-BR. |
+| `ClaudeTray/UsageLedger.swift` | Leitura incremental dos `.jsonl`, deduplicação por mensagem e agregação. |
+| `ClaudeTray/CleanupScanner.swift` | Varredura, exclusão e remoção de worktrees. |
+| `ClaudeTray/Pricing.swift` | Preços por modelo e cálculo de custo. |
+| `ClaudeTray/AppIcon.icon` | Ícone no formato do Icon Composer (Liquid Glass). |
 
 O App Sandbox está **desligado**: o app precisa ler `~/.claude` e as pastas dos seus repositórios.
 
-> O nome do target ainda é `MyApp`, e a pasta de dados é `ClaudeNotch`: o app começou como um painel no notch e virou app de barra de menus.
+> A pasta de dados se chama `ClaudeNotch` porque o app começou como um painel no notch e depois virou app de barra de menus.
