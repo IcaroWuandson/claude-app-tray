@@ -27,6 +27,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         store.start()
     }
 
+    /// O ledger só é gravado a cada 5 min; ao sair, grava o que faltar antes de encerrar.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await store.flush()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     /// Mostra o aviso de meta mesmo com o popover aberto (app ativo).
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {

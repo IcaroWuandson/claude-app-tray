@@ -46,7 +46,7 @@ O app lê as transcrições em `~/.claude/projects/**/*.jsonl` (também `~/.conf
 
 - O app guarda o ID da sessão de cada resposta. Na primeira abertura depois dessa mudança, ele relê os logs que ainda existem para preencher as sessões antigas; respostas de logs já apagados aparecem no detalhe como "sessões antigas".
 - A leitura é **incremental**: na primeira vez lê tudo (cerca de 12 s para 4,5 GB de logs); depois, só o que foi acrescentado, a cada 30 s.
-- O resumo fica em `~/Library/Application Support/ClaudeNotch/ledger.json`. Por isso **o histórico de custo sobrevive à limpeza**: o app contabiliza os logs antes de apagá-los.
+- O resumo fica em `~/Library/Application Support/ClaudeNotch/ledger.plist` (plist binário, gravado a cada 5 min e ao sair). Por isso **o histórico de custo sobrevive à limpeza**: o app contabiliza os logs antes de apagá-los.
 - A tabela de preços está em [`ClaudeTray/Pricing.swift`](ClaudeTray/Pricing.swift). Modelos que ainda não estão nela usam o preço do mais recente da mesma família.
 
 ## Limpeza

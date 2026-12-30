@@ -438,3 +438,39 @@ struct UntitledProjectTests {
         #expect(!UsageLedger.projectRoots.contains { $0.standardizedFileURL.path == xcode })
     }
 }
+
+// MARK: - Armazenamento do ledger
+
+struct LedgerStorageTests {
+    @Test func migraJSONAntigoParaPlistBinario() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let json = dir.appendingPathComponent("ledger.json")
+        let plist = dir.appendingPathComponent("ledger.plist")
+
+        // Formato das versões antigas: datas em segundos desde 2001, chaves curtas.
+        let when = date(daysAgo: 0, hour: 9).timeIntervalSinceReferenceDate
+        let legacy = """
+        {"version":2,"cursors":{},"records":{
+          "a":{"d":\(when),"m":"claude-sonnet-4-6","p":"/tmp/x","i":1000000,"o":0,"cr":0,"c5":0,"c1":0,"f":false,"s":"s1"},
+          "b":{"d":\(when),"m":"claude-sonnet-4-6","p":"/tmp/x","i":1000000,"o":0,"cr":0,"c5":0,"c1":0,"f":false}
+        }}
+        """
+        try Data(legacy.utf8).write(to: json)
+
+        let first = UsageLedger(storeURL: plist, legacyJSONURL: json, identityResolver: { $0 })
+        #expect(await first.snapshot(now: fixedNow).today.cost == 6)
+        await first.flush()
+        #expect(FileManager.default.fileExists(atPath: plist.path))
+        #expect(!FileManager.default.fileExists(atPath: json.path))
+
+        // Recarrega só do plist binário.
+        let header = try Data(contentsOf: plist).prefix(6)
+        #expect(header == Data("bplist".utf8))
+        let second = UsageLedger(storeURL: plist, legacyJSONURL: json, identityResolver: { $0 })
+        let snap = await second.snapshot(now: fixedNow)
+        #expect(snap.today.cost == 6)
+        #expect(snap.today.messages == 2)
+    }
+}

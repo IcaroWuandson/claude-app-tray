@@ -157,6 +157,11 @@ actor UsageLedger {
 
     private var state = State()
     private var dirty = false
+    private var lastSave = Date.distantPast
+    private var legacyJSONURL: URL?
+    private var internedStrings: [String: String] = [:]
+    /// Gravar o ledger inteiro é caro; com sessões ativas os logs crescem o tempo todo.
+    static let saveInterval: TimeInterval = 300
     /// Caminho do projeto -> identidade (pasta real ou remote git). Evita rodar git a cada snapshot.
     private var projectIdentities: [String: String] = [:]
     /// Pasta de cada registro -> (pasta raiz depois de worktree/subpasta, identidade do grupo).
@@ -177,12 +182,15 @@ actor UsageLedger {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ClaudeNotch", isDirectory: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        self.init(storeURL: support.appendingPathComponent("ledger.json"))
+        self.init(storeURL: support.appendingPathComponent("ledger.plist"),
+                  legacyJSONURL: support.appendingPathComponent("ledger.json"))
     }
 
     /// `records` e `identityResolver` existem para os testes montarem um ledger sem ler o disco.
+    /// `legacyJSONURL`: ledger.json das versões antigas, lido uma vez e apagado após a primeira gravação.
     init(
         storeURL: URL,
+        legacyJSONURL: URL? = nil,
         records: [UsageRecord]? = nil,
         identityResolver: @escaping @Sendable (String) -> String = UsageLedger.readProjectIdentity
     ) {
@@ -190,15 +198,41 @@ actor UsageLedger {
         self.identityResolver = identityResolver
         if let records {
             for (index, record) in records.enumerated() { state.records["test-\(index)"] = record }
-        } else if let data = try? Data(contentsOf: storeURL),
-                  var loaded = try? JSONDecoder().decode(State.self, from: data) {
-            if loaded.version < 2 {
-                // Relê os logs que ainda existem para preencher a sessão dos registros antigos.
-                loaded.cursors = [:]
-                loaded.version = 2
-            }
-            state = loaded
+            return
         }
+        var loaded: State?
+        if let data = try? Data(contentsOf: storeURL) {
+            loaded = try? PropertyListDecoder().decode(State.self, from: data)
+        } else if let legacyJSONURL, let data = try? Data(contentsOf: legacyJSONURL) {
+            loaded = try? JSONDecoder().decode(State.self, from: data)
+            self.legacyJSONURL = legacyJSONURL
+            dirty = true  // grava logo no formato novo
+        }
+        guard var loaded else { return }
+        if loaded.version < 2 {
+            // Relê os logs que ainda existem para preencher a sessão dos registros antigos.
+            loaded.cursors = [:]
+            loaded.version = 2
+        }
+        // Registros iguais repetem o mesmo projeto/modelo/sessão milhares de vezes: compartilha.
+        var records: [String: UsageRecord] = [:]
+        records.reserveCapacity(loaded.records.count)
+        for (key, var record) in loaded.records {
+            record.model = intern(record.model)
+            record.project = intern(record.project)
+            record.session = record.session.map(intern)
+            records[key] = record
+        }
+        loaded.records = records
+        state = loaded
+    }
+
+    /// Devolve uma instância única de cada texto repetido. Strings do Swift são copiadas por
+    /// referência, então 37 mil registros com o mesmo caminho passam a ocupar um só buffer.
+    private func intern(_ value: String) -> String {
+        if let existing = internedStrings[value] { return existing }
+        internedStrings[value] = value
+        return value
     }
 
     /// Pastas onde o Claude Code grava as transcrições.
@@ -237,7 +271,8 @@ actor UsageLedger {
 
     /// Lê o que há de novo nos logs. Retorna true se algo mudou.
     @discardableResult
-    func refresh() -> Bool {
+    /// `saveNow`: grava mesmo antes do intervalo (usado antes de apagar logs).
+    func refresh(saveNow: Bool = false) -> Bool {
         var changed = false
         var seen = Set<String>()
         let fm = FileManager.default
@@ -252,8 +287,13 @@ actor UsageLedger {
         let before = state.cursors.count
         state.cursors = state.cursors.filter { seen.contains($0.key) }
         if state.cursors.count != before { dirty = true }
-        if dirty { save() }
+        if dirty, saveNow || Date().timeIntervalSince(lastSave) >= Self.saveInterval { save() }
         return changed
+    }
+
+    /// Grava o que estiver pendente (ao sair do app).
+    func flush() {
+        if dirty { save() }
     }
 
     private func ingest(_ url: URL) -> Bool {
@@ -335,23 +375,29 @@ actor UsageLedger {
 
         let record = UsageRecord(
             date: date,
-            model: model,
-            project: obj["cwd"] as? String ?? fallbackProject,
+            model: intern(model),
+            project: intern(obj["cwd"] as? String ?? fallbackProject),
             input: int(usage, "input_tokens"),
             output: int(usage, "output_tokens"),
             cacheRead: int(usage, "cache_read_input_tokens"),
             cacheWrite5m: write5m,
             cacheWrite1h: write1h,
             fast: usage["speed"] as? String == "fast",
-            session: obj["sessionId"] as? String
+            session: (obj["sessionId"] as? String).map(intern)
         )
         return (key, record)
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(state) else { return }
-        try? data.write(to: storeURL, options: .atomic)
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let data = try? encoder.encode(state), (try? data.write(to: storeURL, options: .atomic)) != nil else { return }
         dirty = false
+        lastSave = Date()
+        if let legacyJSONURL {
+            try? FileManager.default.removeItem(at: legacyJSONURL)
+            self.legacyJSONURL = nil
+        }
     }
 
     /// Agrega os registros para a interface.

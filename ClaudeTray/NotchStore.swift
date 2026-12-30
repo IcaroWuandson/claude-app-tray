@@ -117,7 +117,7 @@ final class NotchStore {
     func refreshUsage() async {
         guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
-        await ledger.refresh()
+        await ledger.refresh(saveNow: false)
         snapshot = await ledger.snapshot()
         hasLoadedUsage = true
         checkBudgets()
@@ -134,7 +134,7 @@ final class NotchStore {
         let plan = AutoCleanup.plan(kinds: autoCleanKinds, age: autoCleanAge)
         let cutoff = plan.age.cutoff(from: now)
         // Contabiliza o custo dos logs antes de apagá-los, como na limpeza manual.
-        await ledger.refresh()
+        await ledger.refresh(saveNow: true)
         let freed = await Task.detached(priority: .utility) {
             plan.kinds.reduce(Int64(0)) { $0 + CleanupScanner.delete(CleanupScanner.scan($1, olderThan: cutoff)) }
         }.value
@@ -145,6 +145,11 @@ final class NotchStore {
                           body: "\(Format.bytes(freed)) liberados em ~/.claude.")
         }
         await scanCleanup()
+    }
+
+    /// Grava o ledger pendente; chamado ao encerrar o app.
+    func flush() async {
+        await ledger.flush()
     }
 
     func detail(for item: Breakdown, period: PeriodStat.Kind) async -> BreakdownDetail {
@@ -181,7 +186,7 @@ final class NotchStore {
         guard let category = categories[kind], !category.files.isEmpty else { return }
         busyItems.insert(kind.rawValue)
         // Contabiliza o custo dos logs antes de apagá-los, para o histórico não perder nada.
-        await ledger.refresh()
+        await ledger.refresh(saveNow: true)
         let freed = await Task.detached(priority: .userInitiated) { CleanupScanner.delete(category) }.value
         busyItems.remove(kind.rawValue)
         lastMessage = "\(kind.title): \(Format.bytes(freed)) liberados"
@@ -191,7 +196,7 @@ final class NotchStore {
     /// Limpa todas as categorias, menos o histórico de sessões (que afeta o /resume).
     func cleanSafe() async {
         var total: Int64 = 0
-        await ledger.refresh()
+        await ledger.refresh(saveNow: true)
         for kind in CleanupKind.allCases where kind != .sessions {
             guard let category = categories[kind], !category.files.isEmpty else { continue }
             busyItems.insert(kind.rawValue)
@@ -204,7 +209,7 @@ final class NotchStore {
 
     func remove(_ worktree: WorktreeInfo) async {
         busyItems.insert(worktree.id)
-        await ledger.refresh()
+        await ledger.refresh(saveNow: true)
         let freed = await Task.detached(priority: .userInitiated) { CleanupScanner.removeWorktree(worktree) }.value
         busyItems.remove(worktree.id)
         lastMessage = freed > 0
