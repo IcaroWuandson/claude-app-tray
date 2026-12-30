@@ -26,6 +26,14 @@ O projeto de cada resposta é a pasta onde a sessão foi aberta. Para não espal
 - **Symlinks** contam como a pasta real, com o nome dela. Exemplo: `~/Projetos/atalho → projeto` aparece como `projeto`.
 - **Clones do mesmo repositório** (pastas que são raiz de um repo git com o mesmo `origin`) viram uma linha só.
 
+### Metas
+
+Em **⋯ → Ajustes… (⌘,)** dá para definir uma meta diária e uma meta do mês do calendário, em US$ a preço de API (US$ 0,00 desliga):
+
+- O valor ao lado do ✦ fica **laranja** a partir de 80% da meta diária e **vermelho** ao passar dela. O tooltip mostra "US$ X de US$ Y hoje".
+- A aba Uso ganha um quadro **Metas** com o progresso de cada uma e a projeção do mês no ritmo atual.
+- O macOS avisa **uma vez** ao chegar em 80% e outra ao chegar em 100% de cada meta, por dia ou por mês. A permissão de notificação só é pedida quando a primeira meta é salva.
+
 ### Bloco de 5 h
 
 O limite do plano Pro/Max é contado em blocos de 5 h. Um bloco começa na **hora cheia** da primeira mensagem (uma mensagem às 10:37 abre o bloco das 10:00 às 15:00), e a primeira mensagem depois do fim abre o próximo. O app reconstrói os blocos a partir das últimas 48 h de uso. O ritmo é o custo dividido pelo tempo desde a primeira mensagem do bloco (no mínimo 10 min), e a projeção supõe que esse ritmo se mantém.

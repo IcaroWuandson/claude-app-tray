@@ -87,6 +87,8 @@ nonisolated struct PeriodStat: Sendable, Identifiable {
 nonisolated struct UsageSnapshot: Sendable {
     var periods: [PeriodStat] = []
     var allTime = UsageTotals()
+    /// Custo do mês do calendário até agora (para a meta mensal).
+    var monthToDate: Double = 0
     /// Bloco de 5 h do plano em andamento, se houver.
     var block: UsageBlock?
 
@@ -280,6 +282,7 @@ actor UsageLedger {
         let monthStart = daysBack(29)
         let chartStart = daysBack(13)
         let blockWindowStart = now.addingTimeInterval(-48 * 3600)
+        let calendarMonthStart = calendar.dateInterval(of: .month, for: now)?.start ?? startOfToday
         let currentHour = calendar.component(.hour, from: now)
 
         var today = PeriodStat(kind: .today, series: Array(repeating: 0, count: currentHour + 1))
@@ -310,6 +313,7 @@ actor UsageLedger {
                 today.series[min(calendar.component(.hour, from: date), currentHour)] += cost
             }
             if date >= blockWindowStart { recentEntries.append((date, cost, record.totalTokens)) }
+            if date >= calendarMonthStart, date <= now { snap.monthToDate += cost }
             guard date >= monthStart else { continue }
             let dayIndex = calendar.dateComponents([.day], from: monthStart, to: calendar.startOfDay(for: date)).day ?? 0
             month.totals.add(record, cost: cost)

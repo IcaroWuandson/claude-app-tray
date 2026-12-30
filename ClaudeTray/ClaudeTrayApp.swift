@@ -1,17 +1,18 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 
 @main struct ClaudeTrayApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        // O app vive só na barra de menus; não há janela principal.
-        Settings { EmptyView() }
+        // O app vive na barra de menus; a única janela é a de Ajustes.
+        Settings { SettingsView(store: appDelegate.store) }
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let store = NotchStore()
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    let store = NotchStore()
     private var tray: TrayController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -21,7 +22,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let environment = ProcessInfo.processInfo.environment
         guard environment["XCTestConfigurationFilePath"] == nil,
               environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1" else { return }
+        UNUserNotificationCenter.current().delegate = self
         tray = TrayController(store: store)
         store.start()
+    }
+
+    /// Mostra o aviso de meta mesmo com o popover aberto (app ativo).
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
     }
 }

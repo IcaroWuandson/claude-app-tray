@@ -42,15 +42,28 @@ final class TrayController: NSObject {
         }
     }
 
-    /// Mantém o custo de hoje ao lado do ícone, reagindo ao `@Observable`.
+    /// Mantém o custo de hoje ao lado do ícone, reagindo ao `@Observable`. Com meta diária,
+    /// o valor fica laranja a partir de 80% e vermelho ao passar dela.
     private func observeTitle() {
-        let title = withObservationTracking {
-            store.hasLoadedUsage ? " " + Format.cost(store.snapshot.today.cost) : ""
+        let (cost, goal, level) = withObservationTracking {
+            (store.hasLoadedUsage ? store.snapshot.today.cost : nil, store.dailyGoal, store.dailyLevel)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.observeTitle() }
         }
-        statusItem.button?.title = title
-        statusItem.button?.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        statusItem.button?.toolTip = "Claude: \(title.trimmingCharacters(in: .whitespaces)) hoje"
+        guard let button = statusItem.button else { return }
+        let title = cost.map { " " + Format.cost($0) } ?? ""
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
+        ]
+        switch level {
+        case .ok: break
+        case .warning: attributes[.foregroundColor] = NSColor.systemOrange
+        case .over: attributes[.foregroundColor] = NSColor.systemRed
+        }
+        button.attributedTitle = NSAttributedString(string: title, attributes: attributes)
+        let spent = title.trimmingCharacters(in: .whitespaces)
+        button.toolTip = goal > 0
+            ? "Claude: \(spent) de \(Format.cost(goal)) hoje"
+            : "Claude: \(spent) hoje"
     }
 }

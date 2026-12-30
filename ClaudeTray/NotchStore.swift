@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ServiceManagement
+import UserNotifications
 
 /// Estado compartilhado do app: uso/custo e itens de limpeza.
 @Observable
@@ -30,6 +31,23 @@ final class NotchStore {
             }
         }
     }
+
+    // MARK: Metas
+
+    /// Meta de gasto do dia, em US$; 0 = sem meta.
+    var dailyGoal: Double = UserDefaults.standard.double(forKey: DefaultsKey.dailyGoal) {
+        didSet { goalDidChange(dailyGoal, key: DefaultsKey.dailyGoal) }
+    }
+
+    /// Meta de gasto do mês do calendário, em US$; 0 = sem meta.
+    var monthlyGoal: Double = UserDefaults.standard.double(forKey: DefaultsKey.monthlyGoal) {
+        didSet { goalDidChange(monthlyGoal, key: DefaultsKey.monthlyGoal) }
+    }
+
+    var hasGoals: Bool { dailyGoal > 0 || monthlyGoal > 0 }
+    var dailyLevel: BudgetLevel { Budget.level(spent: snapshot.today.cost, goal: dailyGoal) }
+    var monthlyLevel: BudgetLevel { Budget.level(spent: snapshot.monthToDate, goal: monthlyGoal) }
+    var monthProjection: Double { Budget.monthProjection(spent: snapshot.monthToDate, now: .now) }
 
     var reclaimableBytes: Int64 {
         categories.values.reduce(0) { $0 + $1.bytes } + worktrees.reduce(0) { $0 + $1.bytes }
@@ -64,6 +82,7 @@ final class NotchStore {
         await ledger.refresh()
         snapshot = await ledger.snapshot()
         hasLoadedUsage = true
+        checkBudgets()
         isRefreshingUsage = false
     }
 
@@ -127,6 +146,70 @@ final class NotchStore {
             ? "Worktree \(worktree.path.lastPathComponent) removido: \(Format.bytes(freed))"
             : "Não foi possível remover \(worktree.path.lastPathComponent)"
         await scanCleanup()
+    }
+}
+
+private enum DefaultsKey {
+    static let dailyGoal = "dailyGoal"
+    static let monthlyGoal = "monthlyGoal"
+    static let sentAlerts = "sentBudgetAlerts"
+}
+
+extension NotchStore {
+    fileprivate func goalDidChange(_ value: Double, key: String) {
+        UserDefaults.standard.set(max(value, 0), forKey: key)
+        // Pede permissão de notificação só quando a pessoa passa a usar metas.
+        if value > 0 { Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) } }
+    }
+
+    /// Notifica ao chegar em 80% e em 100% de cada meta, uma vez por período e nível.
+    fileprivate func checkBudgets(now: Date = .now) {
+        let defaults = UserDefaults.standard
+        var sent = defaults.stringArray(forKey: DefaultsKey.sentAlerts) ?? []
+        let checks: [(BudgetPeriod, spent: Double, goal: Double)] = [
+            (.day, snapshot.today.cost, dailyGoal),
+            (.month, snapshot.monthToDate, monthlyGoal),
+        ]
+        for (period, spent, goal) in checks {
+            let level = Budget.level(spent: spent, goal: goal)
+            guard level != .ok else { continue }
+            let key = Budget.alertKey(period, level: level, now: now)
+            guard !sent.contains(key) else { continue }
+            sent.append(key)
+            // Quem já passou da meta não precisa do aviso de 80% depois.
+            if level == .over { sent.append(Budget.alertKey(period, level: .warning, now: now)) }
+            Notifier.post(id: key, title: Self.alertTitle(period, level), body: alertBody(period, spent: spent, goal: goal))
+        }
+        defaults.set(Array(sent.suffix(60)), forKey: DefaultsKey.sentAlerts)
+    }
+
+    private static func alertTitle(_ period: BudgetPeriod, _ level: BudgetLevel) -> String {
+        switch (period, level) {
+        case (.day, .over): "Meta diária atingida"
+        case (.day, _): "80% da meta diária"
+        case (.month, .over): "Meta do mês atingida"
+        case (.month, _): "80% da meta do mês"
+        }
+    }
+
+    private func alertBody(_ period: BudgetPeriod, spent: Double, goal: Double) -> String {
+        switch period {
+        case .day:
+            "\(Format.cost(spent)) de \(Format.cost(goal)) hoje."
+        case .month:
+            "\(Format.cost(spent)) de \(Format.cost(goal)) este mês. No ritmo atual: \(Format.cost(monthProjection)) no fim do mês."
+        }
+    }
+}
+
+/// Envia notificações locais do macOS.
+nonisolated enum Notifier {
+    static func post(id: String, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 }
 

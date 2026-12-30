@@ -11,6 +11,7 @@ enum TrayTab: String, CaseIterable, Identifiable {
 struct TrayView: View {
     let store: NotchStore
     @State private var tab: TrayTab = .usage
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,6 +40,12 @@ struct TrayView: View {
 
                 Menu {
                     Toggle("Abrir ao iniciar sessão", isOn: Bindable(store).launchAtLogin)
+                    Button("Ajustes…") {
+                        // App de barra de menus: sem ativar, a janela abre atrás das outras.
+                        NSApp.activate()
+                        openSettings()
+                    }
+                    .keyboardShortcut(",")
                     Divider()
                     Button("Sair") { NSApp.terminate(nil) }
                         .keyboardShortcut("q")
@@ -79,6 +86,10 @@ struct UsageView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if store.hasGoals {
+                        GroupBox("Metas") { GoalsView(store: store) }
+                    }
+
                     GroupBox {
                         // Hoje e bloco atual em cima; 7 e 30 dias embaixo.
                         Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 14) {
@@ -153,6 +164,59 @@ struct MetricView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Progresso das metas de gasto (só as que estão definidas).
+struct GoalsView: View {
+    let store: NotchStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if store.dailyGoal > 0 {
+                GoalGauge(title: BudgetPeriod.day.title, spent: store.snapshot.today.cost,
+                          goal: store.dailyGoal, level: store.dailyLevel)
+            }
+            if store.monthlyGoal > 0 {
+                GoalGauge(title: BudgetPeriod.month.title, spent: store.snapshot.monthToDate,
+                          goal: store.monthlyGoal, level: store.monthlyLevel)
+                Text("No ritmo atual: \(Format.cost(store.monthProjection)) no fim do mês")
+                    .font(.caption)
+                    .foregroundStyle(store.monthProjection > store.monthlyGoal ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .monospacedDigit()
+            }
+        }
+        .padding(6)
+    }
+}
+
+struct GoalGauge: View {
+    let title: String
+    let spent: Double
+    let goal: Double
+    let level: BudgetLevel
+
+    private var tint: Color {
+        switch level {
+        case .ok: .accentColor
+        case .warning: .orange
+        case .over: .red
+        }
+    }
+
+    var body: some View {
+        Gauge(value: min(spent, goal), in: 0...goal) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(Format.cost(spent)) de \(Format.cost(goal))")
+                    .foregroundStyle(level == .ok ? .secondary : tint)
+                    .monospacedDigit()
+            }
+            .font(.subheadline)
+        }
+        .tint(tint)
+        .accessibilityValue("\(Int((spent / goal * 100).rounded())) por cento da meta")
     }
 }
 
@@ -474,6 +538,19 @@ extension AgeFilter {
         BlockView(block: UsageBlock(start: start, cost: 18.4, tokens: 21_000_000, messages: 230,
                                     firstActivity: start.addingTimeInterval(600), lastActivity: .now))
         BlockView(block: nil)
+    }
+    .padding()
+    .frame(width: 440)
+}
+
+#Preview("Metas") {
+    GroupBox("Metas") {
+        VStack(alignment: .leading, spacing: 10) {
+            GoalGauge(title: "Hoje", spent: 12.3, goal: 20, level: .ok)
+            GoalGauge(title: "Hoje", spent: 17.1, goal: 20, level: .warning)
+            GoalGauge(title: "Este mês", spent: 612, goal: 500, level: .over)
+        }
+        .padding(6)
     }
     .padding()
     .frame(width: 440)

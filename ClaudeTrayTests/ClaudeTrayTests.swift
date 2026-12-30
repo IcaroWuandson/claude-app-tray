@@ -235,3 +235,48 @@ struct UsageBlockTests {
         #expect(Format.duration(interval) == expected)
     }
 }
+
+// MARK: - Metas
+
+struct BudgetTests {
+    @Test(arguments: [
+        (0.0, 20.0, BudgetLevel.ok),
+        (15.99, 20.0, .ok),
+        (16.0, 20.0, .warning),
+        (19.99, 20.0, .warning),
+        (20.0, 20.0, .over),
+        (50.0, 20.0, .over),
+        (999.0, 0.0, .ok),  // sem meta
+    ])
+    func nivel(spent: Double, goal: Double, expected: BudgetLevel) {
+        #expect(Budget.level(spent: spent, goal: goal) == expected)
+    }
+
+    func december(_ day: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: day, hour: 12))!
+    }
+
+    @Test func projecaoDoMes() {
+        // Dezembro tem 31 dias.
+        #expect(Budget.monthProjection(spent: 10, now: december(1)) == 310)
+        #expect(Budget.monthProjection(spent: 100, now: december(10)) == 310)
+        #expect(Budget.monthProjection(spent: 310, now: december(31)) == 310)
+    }
+
+    @Test func chaveDoAvisoMudaPorPeriodoENivel() {
+        #expect(Budget.alertKey(.day, level: .warning, now: december(29)) == "day:2026-12-29:warning")
+        #expect(Budget.alertKey(.day, level: .over, now: december(29)) == "day:2026-12-29:over")
+        #expect(Budget.alertKey(.day, level: .over, now: december(30)) == "day:2026-12-30:over")
+        #expect(Budget.alertKey(.month, level: .over, now: december(1)) == Budget.alertKey(.month, level: .over, now: december(31)))
+    }
+
+    @Test func mesDoCalendarioNoSnapshot() async {
+        // fixedNow = 29/12: conta só de 1/12 em diante (28 dias atrás ainda conta; 29 não).
+        let snap = await UsageLedger(storeURL: URL(fileURLWithPath: "/dev/null"), records: [
+            record(date(daysAgo: 0, hour: 9)),
+            record(date(daysAgo: 28, hour: 9)),
+            record(date(daysAgo: 29, hour: 9)),
+        ], identityResolver: { $0 }).snapshot(now: fixedNow)
+        #expect(snap.monthToDate == 6)
+    }
+}
