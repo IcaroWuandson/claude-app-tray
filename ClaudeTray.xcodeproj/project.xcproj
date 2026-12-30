@@ -12,11 +12,13 @@
   },
   "files": [
     { "kind": "folder", "path": "ClaudeTray", "target-membership": [ "ClaudeTray" ] },
+    { "kind": "folder", "path": "ClaudeTrayTests", "target-membership": [ "ClaudeTrayTests" ] },
     {
       "kind": "group",
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/ClaudeTray.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/ClaudeTrayTests.xctest", "id": "FBFDC27130E4964A00C7FB56", "type": "wrapper.cfbundle", "index": false },
       ],
     },
   ],
@@ -56,6 +58,37 @@
         "SWIFT_EMIT_LOC_STRINGS": "YES",
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "5.0",
+      },
+    }, {
+      "name": "ClaudeTrayTests",
+      "id": "FBFDC27030E4964A00C7FB56",
+      "product": "Products/ClaudeTrayTests.xctest",
+      "product-type": "bundle.unit-test",
+      "dependencies": [
+        "ClaudeTray",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "1",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "MACOSX_DEPLOYMENT_TARGET": "27.3",
+        "MARKETING_VERSION": "1.0",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.icarowuandson.ClaudeTrayTests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "macosx",
+        "STRING_CATALOG_GENERATE_SYMBOLS": "NO",
+        "SUPPORTED_PLATFORMS": "macosx",
+        "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
+        "SWIFT_EMIT_LOC_STRINGS": "NO",
+        "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
+        "SWIFT_VERSION": "5.0",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/ClaudeTray.app/Contents/MacOS/ClaudeTray",
       },
     },
   ],
@@ -130,5 +163,5 @@
     "XROS_DEPLOYMENT_TARGET": "27.3",
   },
   "last-upgrade": "27.0",
-  "last-swift-update": "27.0",
+  "last-swift-update": "27.3",
 }

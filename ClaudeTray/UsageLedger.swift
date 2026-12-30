@@ -115,6 +115,8 @@ actor UsageLedger {
     private var dirty = false
     /// Caminho do projeto -> identidade (pasta real ou remote git). Evita rodar git a cada snapshot.
     private var projectIdentities: [String: String] = [:]
+    /// Resolve a identidade de um projeto (pasta real ou remote git). Injetável nos testes.
+    private let identityResolver: @Sendable (String) -> String
     private let storeURL: URL
     private let isoFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -127,9 +129,21 @@ actor UsageLedger {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ClaudeNotch", isDirectory: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        storeURL = support.appendingPathComponent("ledger.json")
-        if let data = try? Data(contentsOf: storeURL),
-           let loaded = try? JSONDecoder().decode(State.self, from: data) {
+        self.init(storeURL: support.appendingPathComponent("ledger.json"))
+    }
+
+    /// `records` e `identityResolver` existem para os testes montarem um ledger sem ler o disco.
+    init(
+        storeURL: URL,
+        records: [UsageRecord]? = nil,
+        identityResolver: @escaping @Sendable (String) -> String = UsageLedger.readProjectIdentity
+    ) {
+        self.storeURL = storeURL
+        self.identityResolver = identityResolver
+        if let records {
+            for (index, record) in records.enumerated() { state.records["test-\(index)"] = record }
+        } else if let data = try? Data(contentsOf: storeURL),
+                  let loaded = try? JSONDecoder().decode(State.self, from: data) {
             state = loaded
         }
     }
@@ -359,12 +373,12 @@ actor UsageLedger {
 
     private func projectIdentity(for path: String) -> String {
         if let cached = projectIdentities[path] { return cached }
-        let identity = Self.readProjectIdentity(at: path)
+        let identity = identityResolver(path)
         projectIdentities[path] = identity
         return identity
     }
 
-    private static func readProjectIdentity(at path: String) -> String {
+    static func readProjectIdentity(_ path: String) -> String {
         let realPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
         guard FileManager.default.fileExists(atPath: realPath) else { return "path:" + realPath }
         // Só usa o remote se a pasta for a raiz do repo; subpastas soltas de um monorepo
